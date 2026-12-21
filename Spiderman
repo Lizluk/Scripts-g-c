@@ -1,39 +1,22 @@
 --[=[
-    SPIDERMAN GUI v2  (LocalScript)
-
-    KEYS
-      Q (hold)        Auto web swing (keeps shooting + chaining swings, no W needed, steer with camera)
-      Q (tap)         Web zip (pull yourself to where you aim)
-      Y               Slingshot (fling yourself along your aim)
-      U               Hang from a web (U again / Space to drop)
-      F               Wall climb on/off          V   rotate climb direction 90 degrees
-      T               Super jump on/off (+15 JumpPower)
-      Left Shift      Sprint (+50 WalkSpeed) with trail, dust and FOV kick
-      H               Spider sense on/off        Middle Mouse (hold)   Distance indicator
-      J               Pose (crouch)              K   Spidey idle stance on/off
-      P               Upside-down hang (P again / Space to drop)
-      Z / X / C       Airtricks 1-3              S + Z / X / C   Airtricks 4-6
-      Right Shift     Show / hide menu           [-] hide      [X] unload everything
-
-    WEB IMAGES
-      Paste an asset id into WEB_TEXTURE_ID (strand texture) and/or WEB_SPLAT_IMAGE_ID
-      (picture shown where the web sticks). If left empty, webs are drawn procedurally:
-      three twisted glowing strands + a spiderweb pattern built from parts at the impact point.
-
-    SAFETY
-      Every frame runs in pcall, everything changed is restored on toggle-off / death /
-      respawn / unload, nothing can yield forever.
+    SPIDERMAN GUI v2.1  (LocalScript)
+    - Q: Auto swing / web zip (alternates anim 75393106626086 / 97619860065816)
+    - Y: Slingshot (plays anim 97619860065816)
+    - P (invert): plays anim 133018719060575, freezes at mid-pose (no loop back to start)
+    - Climbing: plays saved climb emote list (default: run = 107847935664262) + sticks to wall when idle
+    - M (configurable in Settings): cycle climb emote list while Climbing
+    - Settings tab: customize all keybinds + multi-fallback JSON save (Global + PlaceId)
 ]=]
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
--- Unload any older copy first
 if _G.SpidermanGuiUnload then
 	pcall(_G.SpidermanGuiUnload)
 end
@@ -49,19 +32,70 @@ end
 ----------------------------------------------------------------------
 local CREATOR_USER_ID = 8990439759
 
-local WEB_TEXTURE_ID = ""        -- e.g. "1234567890"  (texture stretched along the web strands)
-local WEB_SPLAT_IMAGE_ID = ""    -- e.g. "1234567890"  (image shown where the web sticks to a surface)
+local WEB_TEXTURE_ID = ""
+local WEB_SPLAT_IMAGE_ID = ""
+
+local Q_WEB_ANIM_IDS = {
+	"75393106626086", -- Animation 1
+	"97619860065816", -- Animation 2
+}
+local Y_WEB_ANIM_ID = "97619860065816"
+
+local INVERT_ANIM_ID = "133018719060575"
+local INVERT_FREEZE_RATIO = 0.5 -- 0.5 = mid-point of animation
+
+local DEFAULT_CLIMB_EMOTES = {
+	{ label = "run", id = "107847935664262" },
+}
+
+local DEFAULT_KEYBINDS = {
+	menu = "RightShift",
+	sprint = "LeftShift",
+	web = "Q",
+	sling = "Y",
+	hang = "U",
+	climb = "F",
+	rotate = "V",
+	cycle_emote = "M",
+	jump = "T",
+	sense = "H",
+	invert = "P",
+	idle = "K",
+	pose = "J",
+	trick_1 = "Z",
+	trick_2 = "X",
+	trick_3 = "C",
+}
+
+local KEYBIND_ORDER = {
+	{ key = "menu", label = "Show / Hide Menu" },
+	{ key = "climb", label = "Toggle Climb" },
+	{ key = "rotate", label = "Rotate Climb" },
+	{ key = "cycle_emote", label = "Cycle Climb Emote" },
+	{ key = "web", label = "Web Swing / Zip" },
+	{ key = "sling", label = "Slingshot" },
+	{ key = "hang", label = "Hang" },
+	{ key = "invert", label = "Upside-Down Hang" },
+	{ key = "sprint", label = "Sprint (Hold)" },
+	{ key = "jump", label = "Super Jump" },
+	{ key = "sense", label = "Spider Sense" },
+	{ key = "idle", label = "Spidey Idle" },
+	{ key = "pose", label = "Pose" },
+	{ key = "trick_1", label = "Airtrick 1 (Z)" },
+	{ key = "trick_2", label = "Airtrick 2 (X)" },
+	{ key = "trick_3", label = "Airtrick 3 (C)" },
+}
 
 local SUPER_JUMP_BONUS = 15
 local SPRINT_BONUS = 50
 
-local TAP_TIME = 0.18            -- Q released faster than this = zip, held longer = auto swing
+local TAP_TIME = 0.18
 local WEB_RANGE = 260
 local REACH_TIME = 0.1
-local SWING_ACCEL = 85           -- automatic forward push while swinging
+local SWING_ACCEL = 85
 local SWING_MAX_SPEED = 190
 local SWING_MIN_LEN = 18
-local SWING_RELEASE_BEHIND = 0.65  -- higher = holds the web longer after passing the anchor (0 to 0.95)
+local SWING_RELEASE_BEHIND = 0.65
 local SWING_MAX_TIME = 3.5
 local SWING_RESHOOT_DELAY = 0.1
 local WEB_RELEASE_BOOST = 10
@@ -72,11 +106,11 @@ local SLING_COOLDOWN = 1.0
 local SENSE_RANGE = 70
 local SENSE_ALERT_RANGE = 35
 
-local WALL_CHECK_FORWARD = 3.5
-local WALL_CHECK_DOWN = 5.5
-local LOSE_SURFACE_GRACE = 0.15
+local WALL_CHECK_FORWARD = 4.2
+local WALL_CHECK_DOWN = 6.5
+local LOSE_SURFACE_GRACE = 0.35
 local JUMP_COOLDOWN = 0.35
-local POSE_SPEED = 12
+local POSE_SPEED = 14
 local MAX_CONSECUTIVE_ERRORS = 3
 
 local THEME = {
@@ -89,8 +123,198 @@ local THEME = {
 }
 
 ----------------------------------------------------------------------
--- State
+-- Persistence & State (Multi-fallback executor file IO)
 ----------------------------------------------------------------------
+local function sanitizeAnimId(raw)
+	local s = tostring(raw or ""):match("^%s*(.-)%s*$")
+	s = s:match("^rbxassetid://(.+)$") or s
+	s = s:match("(%d+)")
+	return s or ""
+end
+
+local function cloneEmotes(src)
+	local out = {}
+	for i, item in ipairs(src) do
+		local id = sanitizeAnimId(item.id)
+		if id ~= "" then
+			table.insert(out, {
+				label = tostring(item.label or ("emote_" .. i)),
+				id = id,
+			})
+		end
+	end
+	if #out == 0 then
+		table.insert(out, { label = "run", id = "107847935664262" })
+	end
+	return out
+end
+
+local function cloneKeybinds(src)
+	local out = {}
+	for k, v in pairs(DEFAULT_KEYBINDS) do
+		local cand = src and src[k]
+		if type(cand) == "string" and Enum.KeyCode[cand] then
+			out[k] = cand
+		else
+			out[k] = v
+		end
+	end
+	return out
+end
+
+local function getEnv()
+	if type(getgenv) == "function" then
+		local ok, env = pcall(getgenv)
+		if ok and type(env) == "table" then
+			return env
+		end
+	end
+	return _G
+end
+
+local ENV = getEnv()
+
+local function getWriteFileFn()
+	if type(writefile) == "function" then return writefile end
+	if type(ENV.writefile) == "function" then return ENV.writefile end
+	if type(syn) == "table" and type(syn.writefile) == "function" then return syn.writefile end
+	return nil
+end
+
+local function getReadFileFn()
+	if type(readfile) == "function" then return readfile end
+	if type(ENV.readfile) == "function" then return ENV.readfile end
+	if type(syn) == "table" and type(syn.readfile) == "function" then return syn.readfile end
+	return nil
+end
+
+local function getIsFileFn()
+	if type(isfile) == "function" then return isfile end
+	if type(ENV.isfile) == "function" then return ENV.isfile end
+	return nil
+end
+
+local function getMakeFolderFn()
+	if type(makefolder) == "function" then return makefolder end
+	if type(ENV.makefolder) == "function" then return ENV.makefolder end
+	return nil
+end
+
+local CONFIG_DIR = "SpidermanGui"
+local CONFIG_PLACE_FILE = CONFIG_DIR .. "/Config_" .. tostring(game.PlaceId) .. ".json"
+local CONFIG_GLOBAL_FILE = CONFIG_DIR .. "/Config_Global.json"
+local CONFIG_FLAT_FILE = "SpidermanGui_Config_" .. tostring(game.PlaceId) .. ".json"
+
+local function ensureConfigFolder()
+	local mk = getMakeFolderFn()
+	if mk then
+		pcall(mk, CONFIG_DIR)
+	end
+end
+
+local function readTextFile(path)
+	local rf = getReadFileFn()
+	if not rf then return nil end
+	local isf = getIsFileFn()
+	if isf then
+		local ok, exists = pcall(isf, path)
+		if not ok or not exists then
+			return nil
+		end
+	end
+	local ok, data = pcall(rf, path)
+	if ok and type(data) == "string" and #data > 0 then
+		return data
+	end
+	return nil
+end
+
+local function writeTextFile(path, content)
+	local wf = getWriteFileFn()
+	if not wf then return false end
+	ensureConfigFolder()
+	local ok = pcall(wf, path, content)
+	return ok == true
+end
+
+local function parseConfigJson(raw)
+	if type(raw) ~= "string" or raw == "" then return nil end
+	local ok, data = pcall(function() return HttpService:JSONDecode(raw) end)
+	if ok and type(data) == "table" then
+		return data
+	end
+	return nil
+end
+
+local function loadConfig()
+	local emotes = cloneEmotes(DEFAULT_CLIMB_EMOTES)
+	local keybinds = cloneKeybinds(DEFAULT_KEYBINDS)
+	local emoteIndex = 1
+	local loadedFromDisk = false
+
+	local candidates = { CONFIG_PLACE_FILE, CONFIG_FLAT_FILE, CONFIG_GLOBAL_FILE }
+	for _, path in ipairs(candidates) do
+		local raw = readTextFile(path)
+		local data = parseConfigJson(raw)
+		if data then
+			if type(data.climbEmotes) == "table" then
+				emotes = cloneEmotes(data.climbEmotes)
+			end
+			if type(data.keybinds) == "table" then
+				keybinds = cloneKeybinds(data.keybinds)
+			end
+			if type(data.emoteIndex) == "number" then
+				emoteIndex = math.clamp(math.floor(data.emoteIndex), 1, #emotes)
+			end
+			loadedFromDisk = true
+			break
+		end
+	end
+
+	if not loadedFromDisk and type(ENV.SpidermanGuiConfig) == "table" then
+		local data = ENV.SpidermanGuiConfig
+		if type(data.climbEmotes) == "table" then
+			emotes = cloneEmotes(data.climbEmotes)
+		end
+		if type(data.keybinds) == "table" then
+			keybinds = cloneKeybinds(data.keybinds)
+		end
+		if type(data.emoteIndex) == "number" then
+			emoteIndex = math.clamp(math.floor(data.emoteIndex), 1, #emotes)
+		end
+	end
+
+	return emotes, keybinds, emoteIndex
+end
+
+local climbEmotes, keybinds, activeEmoteIndex = loadConfig()
+local saveStatusText = ""
+
+local function saveConfig()
+	local payload = {
+		climbEmotes = cloneEmotes(climbEmotes),
+		keybinds = cloneKeybinds(keybinds),
+		emoteIndex = activeEmoteIndex,
+	}
+	ENV.SpidermanGuiConfig = payload
+
+	local encoded = HttpService:JSONEncode(payload)
+	local ok1 = writeTextFile(CONFIG_PLACE_FILE, encoded)
+	local ok2 = writeTextFile(CONFIG_GLOBAL_FILE, encoded)
+	local ok3 = writeTextFile(CONFIG_FLAT_FILE, encoded)
+
+	if ok1 or ok2 or ok3 then
+		saveStatusText = "Saved"
+	else
+		saveStatusText = "Session only (no file IO)"
+	end
+end
+
+local function getKeyCode(actionName)
+	local name = keybinds[actionName] or DEFAULT_KEYBINDS[actionName]
+	return Enum.KeyCode[name]
+end
+
 local FEATURE_ORDER = { "climb", "jump", "sprint", "web", "indicator", "sense", "tricks", "idle" }
 local features = {}
 for _, n in ipairs(FEATURE_ORDER) do
@@ -100,14 +324,28 @@ end
 local connections = {}
 local unloaded = false
 local charCleanup = nil
+local listeningAction = nil
+local refreshKeybindUI = nil
+local refreshEmoteListUI = nil
+local forceClimbEmoteReload = nil
 
 local sprintHeld = false
 local qDown = false
 local qDownTime = 0
 local swingHeld = false
 local mmbDown = false
+local qWebAnimToggle = 0
 
-local req = { zip = false, sling = false, hang = false, invert = false, trick = nil, pose = false, rotate = false }
+local req = {
+	zip = false,
+	sling = false,
+	hang = false,
+	invert = false,
+	trick = nil,
+	pose = false,
+	rotate = false,
+	cycleEmote = false,
+}
 
 local isOnWall = false
 local climbRot = 0
@@ -138,7 +376,6 @@ end
 ----------------------------------------------------------------------
 -- UI helpers
 ----------------------------------------------------------------------
--- red | dark seam | blue  (a straight red-to-blue fade turns pink/purple in the middle)
 local RED_BLUE = ColorSequence.new({
 	ColorSequenceKeypoint.new(0, THEME.red),
 	ColorSequenceKeypoint.new(0.38, THEME.red),
@@ -183,14 +420,13 @@ gui.Name = "SpidermanGui"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
 gui.DisplayOrder = 50
-gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling -- keeps buttons/text drawn ON TOP of the gradient panel
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = playerGui
 
 local webFolder = Instance.new("Folder")
 webFolder.Name = "SpiderWebs_Local"
 webFolder.Parent = workspace
 
--- Spider-sense screen-edge overlay (sits behind the menu)
 local senseOverlay = Instance.new("Frame")
 senseOverlay.Name = "SenseOverlay"
 senseOverlay.Size = UDim2.new(1, 0, 1, 0)
@@ -302,16 +538,26 @@ sidebar.BorderSizePixel = 0
 sidebar.Parent = main
 round(sidebar, 10)
 
+local sidebarScroll = Instance.new("ScrollingFrame")
+sidebarScroll.Size = UDim2.new(1, 0, 1, 0)
+sidebarScroll.BackgroundTransparency = 1
+sidebarScroll.BorderSizePixel = 0
+sidebarScroll.ScrollBarThickness = 2
+sidebarScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+sidebarScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+sidebarScroll.Parent = sidebar
+
 local sidebarLayout = Instance.new("UIListLayout")
-sidebarLayout.Padding = UDim.new(0, 6)
+sidebarLayout.Padding = UDim.new(0, 5)
 sidebarLayout.SortOrder = Enum.SortOrder.LayoutOrder
-sidebarLayout.Parent = sidebar
+sidebarLayout.Parent = sidebarScroll
 
 local sidebarPad = Instance.new("UIPadding")
 sidebarPad.PaddingTop = UDim.new(0, 6)
+sidebarPad.PaddingBottom = UDim.new(0, 6)
 sidebarPad.PaddingLeft = UDim.new(0, 6)
 sidebarPad.PaddingRight = UDim.new(0, 6)
-sidebarPad.Parent = sidebar
+sidebarPad.Parent = sidebarScroll
 
 local content = Instance.new("Frame")
 content.Name = "Content"
@@ -328,18 +574,22 @@ local statusLabel = makeLabel(main, {
 	Size = UDim2.new(0.6, -14, 0, 22),
 })
 
-makeLabel(main, {
+local hintLabel = makeLabel(main, {
 	Name = "Hint",
-	Text = "Right Shift: show / hide",
+	Text = "RightShift: show / hide",
 	TextSize = 11,
 	TextXAlignment = Enum.TextXAlignment.Right,
 	Position = UDim2.new(0.6, 0, 0, 306),
 	Size = UDim2.new(0.4, -14, 0, 22),
 })
 
+local function updateHintLabel()
+	hintLabel.Text = (keybinds.menu or "RightShift") .. ": show / hide"
+end
+
 local pages = {}
 local catButtons = {}
-local CATEGORIES = { "Main", "Movement", "Web", "Abilities", "Credits" }
+local CATEGORIES = { "Main", "Movement", "Web", "Abilities", "Settings", "Credits" }
 
 local function createPage(name)
 	local page = Instance.new("ScrollingFrame")
@@ -362,6 +612,7 @@ local function createPage(name)
 
 	local pad = Instance.new("UIPadding")
 	pad.PaddingTop = UDim.new(0, 2)
+	pad.PaddingBottom = UDim.new(0, 6)
 	pad.PaddingLeft = UDim.new(0, 2)
 	pad.Parent = page
 
@@ -370,6 +621,9 @@ local function createPage(name)
 end
 
 local function selectCategory(name)
+	listeningAction = nil
+	if refreshKeybindUI then refreshKeybindUI() end
+
 	for pageName, page in pairs(pages) do
 		page.Visible = (pageName == name)
 	end
@@ -390,20 +644,20 @@ for i, name in ipairs(CATEGORIES) do
 	local btn = Instance.new("TextButton")
 	btn.Name = name .. "Tab"
 	btn.LayoutOrder = i
-	btn.Size = UDim2.new(1, 0, 0, 38)
+	btn.Size = UDim2.new(1, 0, 0, 36)
 	btn.Text = ""
 	btn.AutoButtonColor = false
 	btn.BorderSizePixel = 0
-	btn.Parent = sidebar
+	btn.Parent = sidebarScroll
 	round(btn, 9)
 	local g = redBlue(0)
 	g.Enabled = false
 	g.Parent = btn
-	-- text is a separate label so the button gradient does not tint it
 	makeLabel(btn, {
 		Name = "TabText",
 		Text = name,
 		Font = Enum.Font.GothamBold,
+		TextSize = 13,
 		Size = UDim2.new(1, 0, 1, 0),
 		TextXAlignment = Enum.TextXAlignment.Center,
 	})
@@ -535,7 +789,6 @@ local function makeFeatureToggle(page, order, name, title, desc)
 	end)
 end
 
--- Main
 masterUI = createToggle(pages.Main, 1, "Spidey Mode (All)", "Turns every Spidey feature on or off", function(s)
 	for _, n in ipairs(FEATURE_ORDER) do
 		setFeature(n, s)
@@ -543,40 +796,281 @@ masterUI = createToggle(pages.Main, 1, "Spidey Mode (All)", "Turns every Spidey 
 	masterUI.setVisual(s)
 end)
 addInfo(pages.Main, 2, 254,
-	"Controls\n" ..
-	"Q hold: auto web swing\n" ..
-	"Q tap: web zip\n" ..
-	"Y: slingshot      U: hang\n" ..
-	"F: wall climb      V: rotate climb\n" ..
-	"T: super jump      Left Shift: sprint\n" ..
-	"H: spider sense\n" ..
-	"Middle Mouse: distance indicator\n" ..
-	"J: pose      K: idle stance\n" ..
-	"P: upside-down hang\n" ..
-	"Z / X / C: airtricks 1-3\n" ..
-	"S + Z / X / C: airtricks 4-6\n" ..
-	"Right Shift: show / hide menu\n" ..
-	"[-] hides the menu, [X] unloads everything")
+	"Controls (configurable in Settings)\n" ..
+	"Q hold/tap: auto web swing / zip (anim 1/2)\n" ..
+	"Y: slingshot (anim 97619860065816)\n" ..
+	"U: hang     F: wall climb     V: rotate climb\n" ..
+	"M: cycle saved climb emote list while climbing\n" ..
+	"T: super jump     Left Shift: sprint\n" ..
+	"H: spider sense     Middle Mouse: distance\n" ..
+	"J: pose     K: idle stance     P: upside-down (133018719060575 mid-freeze)\n" ..
+	"Z / X / C: airtricks 1-3 (S + Z/X/C: 4-6)\n" ..
+	"Right Shift: show / hide menu")
 
--- Movement
-makeFeatureToggle(pages.Movement, 1, "climb", "Spidey Climb", "Walk on walls & ceilings [F], rotate [V]")
-makeFeatureToggle(pages.Movement, 2, "jump", "Super Jump", "+15 JumpPower [T]")
-makeFeatureToggle(pages.Movement, 3, "sprint", "Spidey Sprint", "Hold Left Shift for +50 speed")
+makeFeatureToggle(pages.Movement, 1, "climb", "Spidey Climb", "Walk on walls & ceilings, stick when idle")
+makeFeatureToggle(pages.Movement, 2, "jump", "Super Jump", "+15 JumpPower")
+makeFeatureToggle(pages.Movement, 3, "sprint", "Spidey Sprint", "Hold sprint key for +50 speed")
 
--- Web
-makeFeatureToggle(pages.Web, 1, "web", "Web Swing", "Q swing/zip, Y sling, U/P hang")
+makeFeatureToggle(pages.Web, 1, "web", "Web Swing", "Swing/zip, sling, hang, invert")
 makeFeatureToggle(pages.Web, 2, "indicator", "Distance Indicator", "Hold Middle Mouse to see distance")
 addInfo(pages.Web, 3, 110,
-	"Hold Q and the script auto-aims webs ahead and above you, swings, lets go at the right moment and " ..
-	"shoots the next one. Steer with the camera. Tap Q to zip to where you aim, Y to sling yourself " ..
-	"forward, U to hang (Space drops you).")
+	"Q alternates anim 75393106626086 / 97619860065816. Y slingshot plays 97619860065816. " ..
+	"P plays 133018719060575 and freezes at mid-pose.")
 
--- Abilities
-makeFeatureToggle(pages.Abilities, 1, "sense", "Spider Sense", "Outlines nearby players [H]")
-makeFeatureToggle(pages.Abilities, 2, "tricks", "Airtricks & Pose", "Z/X/C flips, S+Z/X/C more, J pose")
-makeFeatureToggle(pages.Abilities, 3, "idle", "Spidey Idle", "Custom idle stance [K]")
+makeFeatureToggle(pages.Abilities, 1, "sense", "Spider Sense", "Outlines nearby players")
+makeFeatureToggle(pages.Abilities, 2, "tricks", "Airtricks & Pose", "Flips + pose")
+makeFeatureToggle(pages.Abilities, 3, "idle", "Spidey Idle", "Custom idle stance")
 
--- Credits
+----------------------------------------------------------------------
+-- Climb Emote List UI (in Abilities)
+----------------------------------------------------------------------
+local emoteCard = addCard(pages.Abilities, 224, 4)
+
+local emoteHeader = makeLabel(emoteCard, {
+	Text = "Climb Emote List (Cycle key: M)",
+	Font = Enum.Font.GothamBold,
+	TextSize = 13,
+	Position = UDim2.new(0, 10, 0, 6),
+	Size = UDim2.new(1, -20, 0, 18),
+})
+
+local nameBox = Instance.new("TextBox")
+nameBox.PlaceholderText = "Name (e.g. sit)"
+nameBox.Text = ""
+nameBox.ClearTextOnFocus = false
+nameBox.Position = UDim2.new(0, 10, 0, 28)
+nameBox.Size = UDim2.new(0, 92, 0, 26)
+nameBox.BackgroundColor3 = Color3.fromRGB(22, 26, 44)
+nameBox.TextColor3 = THEME.text
+nameBox.PlaceholderColor3 = THEME.sub
+nameBox.Font = Enum.Font.Gotham
+nameBox.TextSize = 11
+nameBox.Parent = emoteCard
+round(nameBox, 6)
+
+local idBox = Instance.new("TextBox")
+idBox.PlaceholderText = "Emote / Anim ID"
+idBox.Text = ""
+idBox.ClearTextOnFocus = false
+idBox.Position = UDim2.new(0, 108, 0, 28)
+idBox.Size = UDim2.new(0, 148, 0, 26)
+idBox.BackgroundColor3 = Color3.fromRGB(22, 26, 44)
+idBox.TextColor3 = THEME.text
+idBox.PlaceholderColor3 = THEME.sub
+idBox.Font = Enum.Font.Gotham
+idBox.TextSize = 11
+idBox.Parent = emoteCard
+round(idBox, 6)
+
+local addEmoteBtn = Instance.new("TextButton")
+addEmoteBtn.Text = "Add"
+addEmoteBtn.Position = UDim2.new(0, 262, 0, 28)
+addEmoteBtn.Size = UDim2.new(0, 52, 0, 26)
+addEmoteBtn.BackgroundColor3 = THEME.blue
+addEmoteBtn.TextColor3 = Color3.new(1, 1, 1)
+addEmoteBtn.Font = Enum.Font.GothamBold
+addEmoteBtn.TextSize = 11
+addEmoteBtn.Parent = emoteCard
+round(addEmoteBtn, 6)
+
+local emoteListScroll = Instance.new("ScrollingFrame")
+emoteListScroll.Position = UDim2.new(0, 10, 0, 60)
+emoteListScroll.Size = UDim2.new(1, -20, 0, 134)
+emoteListScroll.BackgroundColor3 = Color3.fromRGB(16, 19, 34)
+emoteListScroll.BackgroundTransparency = 0.35
+emoteListScroll.BorderSizePixel = 0
+emoteListScroll.ScrollBarThickness = 3
+emoteListScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+emoteListScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+emoteListScroll.Parent = emoteCard
+round(emoteListScroll, 6)
+
+local emoteListLayout = Instance.new("UIListLayout")
+emoteListLayout.Padding = UDim.new(0, 4)
+emoteListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+emoteListLayout.Parent = emoteListScroll
+
+local emoteListPad = Instance.new("UIPadding")
+emoteListPad.PaddingTop = UDim.new(0, 4)
+emoteListPad.PaddingBottom = UDim.new(0, 4)
+emoteListPad.PaddingLeft = UDim.new(0, 4)
+emoteListPad.PaddingRight = UDim.new(0, 4)
+emoteListPad.Parent = emoteListScroll
+
+local saveStateLabel = makeLabel(emoteCard, {
+	Text = saveStatusText ~= "" and ("Save: " .. saveStatusText) or "Save: Auto (Global + Place)",
+	TextSize = 10,
+	TextColor3 = THEME.sub,
+	Position = UDim2.new(0, 10, 0, 198),
+	Size = UDim2.new(1, -20, 0, 18),
+})
+
+refreshEmoteListUI = function()
+	emoteHeader.Text = "Climb Emote List (Cycle key: " .. (keybinds.cycle_emote or "M") .. ")"
+	if saveStatusText ~= "" then
+		saveStateLabel.Text = "Save: " .. saveStatusText
+	end
+
+	for _, ch in ipairs(emoteListScroll:GetChildren()) do
+		if ch:IsA("Frame") then ch:Destroy() end
+	end
+
+	for i, item in ipairs(climbEmotes) do
+		local isActive = (i == activeEmoteIndex)
+		local row = Instance.new("Frame")
+		row.LayoutOrder = i
+		row.Size = UDim2.new(1, -6, 0, 28)
+		row.BackgroundColor3 = isActive and THEME.blue or Color3.fromRGB(28, 32, 54)
+		row.BackgroundTransparency = isActive and 0.25 or 0.35
+		row.BorderSizePixel = 0
+		row.Parent = emoteListScroll
+		round(row, 6)
+
+		local pickBtn = Instance.new("TextButton")
+		pickBtn.Size = UDim2.new(1, -44, 1, 0)
+		pickBtn.BackgroundTransparency = 1
+		pickBtn.Text = string.format("%d. %s (%s)%s", i, item.label, item.id, isActive and " [ON]" or "")
+		pickBtn.TextColor3 = THEME.text
+		pickBtn.TextXAlignment = Enum.TextXAlignment.Left
+		pickBtn.Font = isActive and Enum.Font.GothamBold or Enum.Font.Gotham
+		pickBtn.TextSize = 11
+		pickBtn.TextTruncate = Enum.TextTruncate.AtEnd
+		pickBtn.Parent = row
+		local pPad = Instance.new("UIPadding")
+		pPad.PaddingLeft = UDim.new(0, 8)
+		pPad.Parent = pickBtn
+
+		conn(pickBtn.MouseButton1Click, function()
+			activeEmoteIndex = i
+			saveConfig()
+			refreshEmoteListUI()
+			if isOnWall and forceClimbEmoteReload then
+				forceClimbEmoteReload()
+			end
+		end)
+
+		local delBtn = Instance.new("TextButton")
+		delBtn.Size = UDim2.new(0, 34, 0, 20)
+		delBtn.Position = UDim2.new(1, -38, 0.5, -10)
+		delBtn.BackgroundColor3 = THEME.red
+		delBtn.Text = "Del"
+		delBtn.TextColor3 = Color3.new(1, 1, 1)
+		delBtn.Font = Enum.Font.GothamBold
+		delBtn.TextSize = 10
+		delBtn.Parent = row
+		round(delBtn, 5)
+
+		conn(delBtn.MouseButton1Click, function()
+			if #climbEmotes <= 1 then return end
+			table.remove(climbEmotes, i)
+			if activeEmoteIndex > #climbEmotes then
+				activeEmoteIndex = #climbEmotes
+			elseif i < activeEmoteIndex then
+				activeEmoteIndex = activeEmoteIndex - 1
+			end
+			saveConfig()
+			refreshEmoteListUI()
+			if isOnWall and forceClimbEmoteReload then
+				forceClimbEmoteReload()
+			end
+		end)
+	end
+end
+
+conn(addEmoteBtn.MouseButton1Click, function()
+	local id = sanitizeAnimId(idBox.Text)
+	if id == "" then return end
+	local label = nameBox.Text:match("^%s*(.-)%s*$")
+	if label == "" then
+		label = "emote_" .. tostring(#climbEmotes + 1)
+	end
+	table.insert(climbEmotes, { label = label, id = id })
+	activeEmoteIndex = #climbEmotes
+	nameBox.Text = ""
+	idBox.Text = ""
+	saveConfig()
+	refreshEmoteListUI()
+	if isOnWall and forceClimbEmoteReload then
+		forceClimbEmoteReload()
+	end
+end)
+
+refreshEmoteListUI()
+
+----------------------------------------------------------------------
+-- Settings Tab (Keybinds)
+----------------------------------------------------------------------
+local resetBindBtn = Instance.new("TextButton")
+resetBindBtn.LayoutOrder = 0
+resetBindBtn.Size = UDim2.new(1, -8, 0, 30)
+resetBindBtn.BackgroundColor3 = THEME.red
+resetBindBtn.Text = "Reset All Keybinds to Default"
+resetBindBtn.TextColor3 = Color3.new(1, 1, 1)
+resetBindBtn.Font = Enum.Font.GothamBold
+resetBindBtn.TextSize = 12
+resetBindBtn.Parent = pages.Settings
+round(resetBindBtn, 8)
+
+local bindButtons = {}
+
+for idx, entry in ipairs(KEYBIND_ORDER) do
+	local row = addCard(pages.Settings, 36, idx)
+	makeLabel(row, {
+		Text = entry.label,
+		Font = Enum.Font.GothamBold,
+		TextSize = 12,
+		Position = UDim2.new(0, 12, 0, 0),
+		Size = UDim2.new(1, -124, 1, 0),
+	})
+
+	local btn = Instance.new("TextButton")
+	btn.AnchorPoint = Vector2.new(1, 0.5)
+	btn.Position = UDim2.new(1, -10, 0.5, 0)
+	btn.Size = UDim2.new(0, 104, 0, 24)
+	btn.BackgroundColor3 = THEME.blue
+	btn.TextColor3 = Color3.new(1, 1, 1)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 11
+	btn.Parent = row
+	round(btn, 6)
+	bindButtons[entry.key] = btn
+
+	conn(btn.MouseButton1Click, function()
+		listeningAction = entry.key
+		refreshKeybindUI()
+	end)
+end
+
+refreshKeybindUI = function()
+	for _, entry in ipairs(KEYBIND_ORDER) do
+		local k = entry.key
+		local btn = bindButtons[k]
+		if btn then
+			if listeningAction == k then
+				btn.Text = "Press key..."
+				btn.BackgroundColor3 = THEME.red
+			else
+				btn.Text = keybinds[k] or DEFAULT_KEYBINDS[k]
+				btn.BackgroundColor3 = THEME.blue
+			end
+		end
+	end
+	updateHintLabel()
+	if refreshEmoteListUI then refreshEmoteListUI() end
+end
+
+conn(resetBindBtn.MouseButton1Click, function()
+	listeningAction = nil
+	keybinds = cloneKeybinds(DEFAULT_KEYBINDS)
+	saveConfig()
+	refreshKeybindUI()
+end)
+
+refreshKeybindUI()
+
+----------------------------------------------------------------------
+-- Credits Tab
+----------------------------------------------------------------------
 local creditsCard = addCard(pages.Credits, 120, 1)
 
 local avatarFrame = Instance.new("Frame")
@@ -676,7 +1170,6 @@ conn(minBtn.MouseButton1Click, function()
 	setVisible(false)
 end)
 
--- forward declarations (assigned further down)
 local clearSense, clearIndicator, restoreFov
 
 local function unload()
@@ -713,50 +1206,62 @@ conn(closeBtn.MouseButton1Click, unload)
 ----------------------------------------------------------------------
 -- Input
 ----------------------------------------------------------------------
-local TRICK_KEYS = {
-	[Enum.KeyCode.Z] = 1,
-	[Enum.KeyCode.X] = 2,
-	[Enum.KeyCode.C] = 3,
-}
-
 conn(UserInputService.InputBegan, function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton3 then
 		mmbDown = true
 		return
 	end
-	if isTyping() then return end
+	if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
 
 	local k = input.KeyCode
-	if k == Enum.KeyCode.RightShift then
+	if k == Enum.KeyCode.Unknown then return end
+
+	if listeningAction then
+		if k ~= Enum.KeyCode.Escape then
+			keybinds[listeningAction] = k.Name
+			saveConfig()
+		end
+		listeningAction = nil
+		refreshKeybindUI()
+		return
+	end
+
+	if isTyping() then return end
+
+	if k == getKeyCode("menu") then
 		setVisible(not main.Visible)
-	elseif k == Enum.KeyCode.LeftShift then
+	elseif k == getKeyCode("sprint") then
 		sprintHeld = true
-	elseif k == Enum.KeyCode.Q then
+	elseif k == getKeyCode("web") then
 		if not qDown then
 			qDown = true
 			qDownTime = os.clock()
 		end
-	elseif k == Enum.KeyCode.Y then
+	elseif k == getKeyCode("sling") then
 		if features.web then req.sling = true end
-	elseif k == Enum.KeyCode.U then
+	elseif k == getKeyCode("hang") then
 		if features.web then req.hang = true end
-	elseif k == Enum.KeyCode.F then
+	elseif k == getKeyCode("climb") then
 		setFeature("climb", not features.climb)
-	elseif k == Enum.KeyCode.V then
+	elseif k == getKeyCode("rotate") then
 		req.rotate = true
-	elseif k == Enum.KeyCode.T then
+	elseif k == getKeyCode("cycle_emote") then
+		if isOnWall then
+			req.cycleEmote = true
+		end
+	elseif k == getKeyCode("jump") then
 		setFeature("jump", not features.jump)
-	elseif k == Enum.KeyCode.H then
+	elseif k == getKeyCode("sense") then
 		setFeature("sense", not features.sense)
-	elseif k == Enum.KeyCode.P then
+	elseif k == getKeyCode("invert") then
 		if not features.web then setFeature("web", true) end
 		req.invert = true
-	elseif k == Enum.KeyCode.K then
+	elseif k == getKeyCode("idle") then
 		setFeature("idle", not features.idle)
-	elseif k == Enum.KeyCode.J then
+	elseif k == getKeyCode("pose") then
 		if features.tricks then req.pose = true end
-	elseif TRICK_KEYS[k] then
-		local idx = TRICK_KEYS[k]
+	elseif k == getKeyCode("trick_1") or k == getKeyCode("trick_2") or k == getKeyCode("trick_3") then
+		local idx = (k == getKeyCode("trick_1")) and 1 or ((k == getKeyCode("trick_2")) and 2 or 3)
 		if UserInputService:IsKeyDown(Enum.KeyCode.S) then idx = idx + 3 end
 		req.trick = idx
 	end
@@ -768,9 +1273,9 @@ conn(UserInputService.InputEnded, function(input)
 		return
 	end
 	local k = input.KeyCode
-	if k == Enum.KeyCode.LeftShift then
+	if k == getKeyCode("sprint") then
 		sprintHeld = false
-	elseif k == Enum.KeyCode.Q and qDown then
+	elseif k == getKeyCode("web") and qDown then
 		local held = os.clock() - qDownTime
 		qDown = false
 		if swingHeld then
@@ -786,6 +1291,8 @@ conn(UserInputService.WindowFocusReleased, function()
 	qDown = false
 	swingHeld = false
 	mmbDown = false
+	listeningAction = nil
+	if refreshKeybindUI then refreshKeybindUI() end
 end)
 
 ----------------------------------------------------------------------
@@ -869,7 +1376,6 @@ local function aimRay()
 	return ray.Origin, ray.Direction
 end
 
--- Stat boosts that survive the game changing the base value and always restore cleanly
 local function newBoost(prop, compute)
 	return { prop = prop, compute = compute, base = nil, applied = nil }
 end
@@ -894,7 +1400,7 @@ local function applyBoost(b, hum, active)
 end
 
 ----------------------------------------------------------------------
--- Web visuals (Beams for the strands, Parts for the splat, optional images)
+-- Web visuals
 ----------------------------------------------------------------------
 local function makeNeonPart(size, color, transparency)
 	local p = Instance.new("Part")
@@ -943,7 +1449,6 @@ local function newWebVisual(handAtt)
 	tipAtt.Parent = tip
 	w.tip = tip
 
-	-- three slightly twisted strands look like real webbing
 	table.insert(w.beams, makeBeam(handAtt, tipAtt, 0.1, 0, 0, 0))
 	table.insert(w.beams, makeBeam(handAtt, tipAtt, 0.05, 0.35, 1.2, -1.2))
 	table.insert(w.beams, makeBeam(handAtt, tipAtt, 0.05, 0.35, -1.2, 1.2))
@@ -962,7 +1467,6 @@ local function newWebVisual(handAtt)
 	return w
 end
 
--- A spiderweb pattern stuck on the surface (spokes + two rings, built from parts)
 local function makeSplat(point, normal)
 	local list = {}
 	if normal.Magnitude < 0.01 then return list end
@@ -986,7 +1490,6 @@ local function makeSplat(point, normal)
 		d.Texture = "rbxassetid://" .. WEB_SPLAT_IMAGE_ID
 		d.Face = Enum.NormalId.Front
 		d.Parent = plate
-		-- decal on the plate's front faces along -Z of planeCF (the surface normal side)
 		table.insert(list, plate)
 	end
 
@@ -1044,13 +1547,12 @@ local function destroyWebVisual(w, fade)
 end
 
 ----------------------------------------------------------------------
--- Global per-frame stuff: FOV kick, spider sense, distance indicator, status
+-- Global per-frame stuff
 ----------------------------------------------------------------------
 local senseHighlights = {}
 local indicator = { part = nil, label = nil }
 local fovBase = nil
 local fovTouched = false
-local lastStatusText = ""
 
 clearSense = function()
 	for plr, hl in pairs(senseHighlights) do
@@ -1138,7 +1640,6 @@ local function updateSense(now)
 		end
 	end
 
-	-- drop highlights of players who left / have no character
 	for p, hl in pairs(senseHighlights) do
 		if not p.Parent or not p.Character then
 			pcall(function() hl:Destroy() end)
@@ -1232,7 +1733,7 @@ conn(RunService.RenderStepped, function(dt)
 end)
 
 ----------------------------------------------------------------------
--- Pose library (rotations in the parent part's space; works for R15 and R6)
+-- Pose library
 ----------------------------------------------------------------------
 local POSE = {}
 
@@ -1308,20 +1809,6 @@ POSE.idle = function(t)
 	}
 end
 
--- belly-to-the-wall crawl
-POSE.climb = function(t, moving, phase)
-	local s = moving and math.sin(phase) or math.sin(t * 2) * 0.1
-	return {
-		ROOT = A(R(-75), 0, 0), WAIST = A(R(-5), 0, 0), NECK = A(R(65), 0, 0),
-		RS = A(R(125 + 30 * s), 0, R(30)), LS = A(R(125 - 30 * s), 0, R(-30)),
-		RE = A(R(30), 0, 0), LE = A(R(30), 0, 0),
-		RH = A(R(75 - 25 * s), 0, R(55)), LH = A(R(75 + 25 * s), 0, R(-55)),
-		RK = A(R(-85), 0, 0), LK = A(R(-85), 0, 0),
-		drop = 1.0,
-	}
-end
-
--- classic upside-down hang: feet on the web, knees out, arms folded
 POSE.invert = function(t)
 	local s = math.sin(t * 1.6) * 3
 	return {
@@ -1333,12 +1820,8 @@ POSE.invert = function(t)
 	}
 end
 
-----------------------------------------------------------------------
--- R6 poses (blocky avatars have no elbows/knees/waist, so they need their own)
-----------------------------------------------------------------------
 local POSE_R6 = {}
 
--- leans the whole torso forward but keeps the legs and head where you ask
 local function r6Pose(lean, p)
 	local L = R(lean)
 	return {
@@ -1355,7 +1838,6 @@ POSE_R6.idle = function(t)
 	return r6Pose(4 + b, { rs = { 8 + 2 * b, 10 }, ls = { 8 + 2 * b, -10 }, rh = { 0, 5 }, lh = { 0, -5 } })
 end
 
--- Spidey crouch: one leg forward, one out to the side, one hand reaching down
 POSE_R6.crouch = function(t)
 	local b = math.sin(t * 2)
 	return r6Pose(18 + b, { rs = { 40, 8 }, ls = { -30, -50 }, rh = { 68, 6 }, lh = { 0, -80 }, neck = 4, drop = 0.75 })
@@ -1376,14 +1858,6 @@ POSE_R6.hang = function(t)
 	return r6Pose(0, { rs = { 180, 4 }, ls = { -10 + s, -18 }, rh = { 8 + s, 3 }, lh = { -8 - s, -3 }, neck = 8 })
 end
 
--- belly-to-the-wall crawl
-POSE_R6.climb = function(t, moving, phase)
-	local s = moving and math.sin(phase) or math.sin(t * 2) * 0.1
-	return r6Pose(80, { rs = { 30 + 30 * s, 28 }, ls = { 30 - 30 * s, -28 },
-		rh = { -25 - 20 * s, 62 }, lh = { -25 + 20 * s, -62 }, neck = -15, drop = 1.0 })
-end
-
--- classic upside-down hang: one leg straight up the web, the other kicked out
 POSE_R6.invert = function(t)
 	local s = math.sin(t * 1.6) * 3
 	return r6Pose(0, { rs = { 40 + s, -25 }, ls = { 40 - s, 25 }, rh = { 35, 55 }, lh = { 0, 0 }, neck = -8 })
@@ -1425,6 +1899,152 @@ local function setupCharacter(char)
 	local alive = true
 	local rigType = (hum.RigType == Enum.HumanoidRigType.R6) and "R6" or "R15"
 
+	-- Animation tracks
+	local qAnimTrack = nil
+	local yAnimTrack = nil
+	local climbEmoteTrack = nil
+	local loadedClimbEmoteId = nil
+
+	local invertAnimTrack = nil
+	local invertFrozen = false
+	local invertFreezeToken = 0
+
+	local function stopTrack(trackRef)
+		if trackRef then
+			pcall(function() trackRef:Stop(0.08) end)
+			pcall(function() trackRef:Destroy() end)
+		end
+	end
+
+	local function stopQWebAnim()
+		stopTrack(qAnimTrack)
+		qAnimTrack = nil
+	end
+
+	local function stopYWebAnim()
+		stopTrack(yAnimTrack)
+		yAnimTrack = nil
+	end
+
+	local function stopClimbEmote()
+		stopTrack(climbEmoteTrack)
+		climbEmoteTrack = nil
+		loadedClimbEmoteId = nil
+	end
+
+	local function stopInvertAnim()
+		invertFreezeToken = invertFreezeToken + 1
+		invertFrozen = false
+		stopTrack(invertAnimTrack)
+		invertAnimTrack = nil
+	end
+
+	local function loadAndPlayAnim(animId, priority, looped)
+		local cleanId = sanitizeAnimId(animId)
+		if cleanId == "" then return nil end
+
+		local animator = hum:FindFirstChildOfClass("Animator")
+		if not animator then
+			animator = Instance.new("Animator")
+			animator.Parent = hum
+		end
+
+		local anim = Instance.new("Animation")
+		anim.AnimationId = "rbxassetid://" .. cleanId
+
+		local ok, track = pcall(function()
+			return animator:LoadAnimation(anim)
+		end)
+		anim:Destroy()
+
+		if ok and track then
+			track.Priority = priority or Enum.AnimationPriority.Action
+			track.Looped = (looped == true)
+			pcall(function() track:Play(0.08) end)
+			return track
+		end
+		return nil
+	end
+
+	local function startInvertFreezeAnim()
+		stopInvertAnim()
+		invertFreezeToken = invertFreezeToken + 1
+		local myToken = invertFreezeToken
+
+		local track = loadAndPlayAnim(INVERT_ANIM_ID, Enum.AnimationPriority.Action4, false)
+		if not track then return end
+		invertAnimTrack = track
+		pcall(function() track:AdjustSpeed(1) end)
+
+		task.spawn(function()
+			local length = 0
+			local deadline = os.clock() + 1.5
+			while os.clock() < deadline do
+				if myToken ~= invertFreezeToken or not alive then return end
+				length = track.Length or 0
+				if length > 0.05 then break end
+				task.wait(0.03)
+			end
+			if myToken ~= invertFreezeToken or not alive then return end
+
+			local targetPos = (length > 0.05) and (length * INVERT_FREEZE_RATIO) or 0.4
+			local waitBudget = math.clamp(targetPos, 0.05, 0.85)
+			task.wait(waitBudget)
+			if myToken ~= invertFreezeToken or not alive then return end
+
+			pcall(function()
+				if track.IsPlaying then
+					track.TimePosition = targetPos
+					track:AdjustSpeed(0)
+					invertFrozen = true
+				end
+			end)
+		end)
+	end
+
+	local function playNextQWebAnim()
+		if #Q_WEB_ANIM_IDS == 0 then return end
+		qWebAnimToggle = (qWebAnimToggle % #Q_WEB_ANIM_IDS) + 1
+		local animId = tostring(Q_WEB_ANIM_IDS[qWebAnimToggle])
+		stopQWebAnim()
+		qAnimTrack = loadAndPlayAnim(animId, Enum.AnimationPriority.Action, false)
+	end
+
+	local function playYWebAnim()
+		stopYWebAnim()
+		yAnimTrack = loadAndPlayAnim(tostring(Y_WEB_ANIM_ID), Enum.AnimationPriority.Action, false)
+	end
+
+	local function getActiveClimbEmote()
+		if #climbEmotes == 0 then
+			return DEFAULT_CLIMB_EMOTES[1]
+		end
+		activeEmoteIndex = math.clamp(activeEmoteIndex, 1, #climbEmotes)
+		return climbEmotes[activeEmoteIndex]
+	end
+
+	local function syncClimbEmote(shouldPlay, forceReload)
+		if shouldPlay then
+			local entry = getActiveClimbEmote()
+			local targetId = entry and entry.id or ""
+			if forceReload or (loadedClimbEmoteId ~= targetId) or (not climbEmoteTrack) or (not climbEmoteTrack.IsPlaying) then
+				stopClimbEmote()
+				climbEmoteTrack = loadAndPlayAnim(targetId, Enum.AnimationPriority.Action, true)
+				loadedClimbEmoteId = targetId
+			end
+		else
+			if climbEmoteTrack or loadedClimbEmoteId then
+				stopClimbEmote()
+			end
+		end
+	end
+
+	forceClimbEmoteReload = function()
+		if isOnWall and alive then
+			syncClimbEmote(true, true)
+		end
+	end
+
 	local boosts = {
 		speed = newBoost("WalkSpeed", function(c) return c + SPRINT_BONUS end),
 		jumpP = newBoost("JumpPower", function(c) return c + SUPER_JUMP_BONUS end),
@@ -1435,9 +2055,6 @@ local function setupCharacter(char)
 		end),
 	}
 
-	----------------------------------------------------------------
-	-- Procedural animation layer (offsets on Motor6D.C0)
-	----------------------------------------------------------------
 	local joints = {}
 	for key, names in pairs(JOINT_NAMES) do
 		for _, d in ipairs(char:GetDescendants()) do
@@ -1452,6 +2069,8 @@ local function setupCharacter(char)
 	local rootOffset = Vector3.new(0, 0, 0)
 
 	local function applyPose(target, dt)
+		if isOnWall and not target then return end
+
 		local a = math.clamp(dt * POSE_SPEED, 0, 1)
 		local goalDrop = (target and target.drop) or 0
 		rootOffset = rootOffset:Lerp(Vector3.new(0, -goalDrop, 0), a)
@@ -1477,7 +2096,7 @@ local function setupCharacter(char)
 
 	local overrideAnim = false
 	local stepConn = RunService.Stepped:Connect(function()
-		if not overrideAnim then return end
+		if not overrideAnim or isOnWall then return end
 		for _, j in pairs(joints) do
 			if j.motor.Parent then j.motor.Transform = IDENT end
 		end
@@ -1494,9 +2113,6 @@ local function setupCharacter(char)
 		rootOffset = Vector3.new(0, 0, 0)
 	end
 
-	----------------------------------------------------------------
-	-- Effects: trail, dust, web burst
-	----------------------------------------------------------------
 	local topAtt = Instance.new("Attachment")
 	topAtt.Name = "SpideyTrailTop"
 	topAtt.Position = Vector3.new(0, 0.9, 0)
@@ -1552,9 +2168,6 @@ local function setupCharacter(char)
 	burst.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.5), NumberSequenceKeypoint.new(1, 0) })
 	burst.Parent = handAtt
 
-	----------------------------------------------------------------
-	-- Climb physics objects
-	----------------------------------------------------------------
 	local attachment = Instance.new("Attachment")
 	attachment.Name = "SpideyAttachment"
 	attachment.Parent = root
@@ -1573,9 +2186,11 @@ local function setupCharacter(char)
 	alignOri.Attachment0 = attachment
 	alignOri.Mode = Enum.OrientationAlignmentMode.OneAttachment
 	alignOri.MaxTorque = math.huge
-	alignOri.Responsiveness = 25
+	alignOri.Responsiveness = 14
 	alignOri.Enabled = false
 	alignOri.Parent = root
+
+	local wallAnchorPos = nil
 
 	local function snapUpright()
 		local look = root.CFrame.LookVector
@@ -1592,14 +2207,12 @@ local function setupCharacter(char)
 		return hit and hit.Distance or math.huge
 	end
 
-	-- wall release (safe to call any time)
-	local wallMoving = false
-	local wallPhase = 0
-
 	local function release(snap)
 		local wasOnWall = isOnWall
 		isOnWall = false
+		wallAnchorPos = nil
 		climbRot = 0
+		stopClimbEmote()
 		vectorForce.Enabled = false
 		alignOri.Enabled = false
 		if hum.Parent then
@@ -1611,18 +2224,14 @@ local function setupCharacter(char)
 		end
 	end
 
-	----------------------------------------------------------------
-	-- Web state
-	----------------------------------------------------------------
 	local W = {
-		mode = "none", -- none | swing | zip | sling | hang | invert
+		mode = "none",
 		visual = nil, anchor = nil, normal = nil, hitSurface = false,
 		length = 0, alpha = 0, t0 = 0, nextShot = 0, slingReady = 0,
 		splatDone = false, slingDir = nil, slingT0 = 0,
 	}
 
 	local function getHandPos()
-		-- upside down, the web runs from the feet
 		return (W.mode == "invert") and feetAtt.WorldPosition or handAtt.WorldPosition
 	end
 
@@ -1634,6 +2243,13 @@ local function setupCharacter(char)
 		if boost and W.mode == "swing" and W.alpha >= 1 and root.Parent then
 			local v = root.AssemblyLinearVelocity
 			root.AssemblyLinearVelocity = v + Vector3.new(0, WEB_RELEASE_BOOST, 0)
+		end
+		if W.mode == "swing" or W.mode == "zip" then
+			stopQWebAnim()
+		elseif W.mode == "sling" then
+			stopYWebAnim()
+		elseif W.mode == "invert" then
+			stopInvertAnim()
 		end
 		W.mode = "none"
 		W.anchor = nil
@@ -1654,6 +2270,14 @@ local function setupCharacter(char)
 		W.splatDone = false
 		W.slingDir = nil
 
+		if mode == "swing" or mode == "zip" then
+			playNextQWebAnim()
+		elseif mode == "sling" then
+			playYWebAnim()
+		elseif mode == "invert" then
+			startInvertFreezeAnim()
+		end
+
 		local dist = (anchor - root.Position).Magnitude
 		W.length = (mode == "swing") and math.max(SWING_MIN_LEN, dist) or math.max(6, dist)
 
@@ -1661,8 +2285,7 @@ local function setupCharacter(char)
 		W.visual.tip.Position = getHandPos()
 		burst:Emit(10)
 
-		-- pop off the ground when starting from the floor
-		if mode ~= "hang" and groundDistance() < 4.5 then
+		if mode ~= "hang" and mode ~= "invert" and groundDistance() < 4.5 then
 			local v = root.AssemblyLinearVelocity
 			root.AssemblyLinearVelocity = Vector3.new(v.X, math.max(v.Y, 38), v.Z)
 		end
@@ -1678,7 +2301,6 @@ local function setupCharacter(char)
 		return root.Position + d * 80, nil, false
 	end
 
-	-- Automatic swing anchor: a surface up and ahead of you, or a point in the sky if there is none
 	local function pickSwingAnchor()
 		local fwd = cameraFlatForward()
 		local v = root.AssemblyLinearVelocity
@@ -1723,7 +2345,6 @@ local function setupCharacter(char)
 		else
 			startWeb("invert", root.Position + Vector3.new(0, 18, 0), nil, false)
 		end
-		-- reel up far enough that your head clears the floor
 		if height < 7 then
 			W.length = math.max(5, W.length - (7 - height))
 		end
@@ -1788,7 +2409,6 @@ local function setupCharacter(char)
 
 		if W.mode == "none" then return end
 
-		-- web shoots out
 		local handPos = getHandPos()
 		local reachTime = (W.mode == "zip") and 0.07 or REACH_TIME
 		W.alpha = math.min(1, W.alpha + dt / reachTime)
@@ -1842,10 +2462,9 @@ local function setupCharacter(char)
 		end
 
 		if W.mode == "invert" then
-			-- hold steady under the anchor (with gravity cancelled so you don't sag)
 			local goal = W.anchor - Vector3.new(0, W.length, 0)
-			local pull = (goal - pos) * 5
-			if pull.Magnitude > 40 then pull = pull.Unit * 40 end
+			local pull = (goal - pos) * 6
+			if pull.Magnitude > 45 then pull = pull.Unit * 45 end
 			root.AssemblyLinearVelocity = pull + Vector3.new(0, workspace.Gravity * dt, 0)
 			if not isTyping() and UserInputService:IsKeyDown(Enum.KeyCode.Space) then
 				endWeb(false)
@@ -1854,7 +2473,6 @@ local function setupCharacter(char)
 			return
 		end
 
-		-- swing / hang: rope constraint using velocity
 		if W.mode == "swing" then
 			W.length = math.max(SWING_MIN_LEN * 0.7, math.min(W.length, dist))
 		end
@@ -1886,7 +2504,7 @@ local function setupCharacter(char)
 				endWeb(true)
 				W.nextShot = now + SWING_RESHOOT_DELAY
 			end
-		else -- hang
+		else
 			v = v * math.max(0, 1 - 1.6 * dt)
 			root.AssemblyLinearVelocity = v
 			if not isTyping() and UserInputService:IsKeyDown(Enum.KeyCode.Space) then
@@ -1896,9 +2514,6 @@ local function setupCharacter(char)
 		end
 	end
 
-	----------------------------------------------------------------
-	-- Airtricks
-	----------------------------------------------------------------
 	local trick = nil
 	local airMode = false
 
@@ -1931,9 +2546,6 @@ local function setupCharacter(char)
 		root.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
 	end
 
-	----------------------------------------------------------------
-	-- Air control (swing / zip / sling / hang / tricks share this)
-	----------------------------------------------------------------
 	local function enterAir()
 		if airMode then return end
 		airMode = true
@@ -1983,9 +2595,6 @@ local function setupCharacter(char)
 		end
 	end
 
-	----------------------------------------------------------------
-	-- Wall climb
-	----------------------------------------------------------------
 	local function wallStep(dt)
 		local now = os.clock()
 
@@ -1997,6 +2606,7 @@ local function setupCharacter(char)
 
 		local forwardHit = workspace:Raycast(root.Position, root.CFrame.LookVector * WALL_CHECK_FORWARD, rayParams)
 		local downHit = workspace:Raycast(root.Position, -root.CFrame.UpVector * WALL_CHECK_DOWN, rayParams)
+		local backNormalHit = isOnWall and workspace:Raycast(root.Position, -currentNormal * (WALL_CHECK_DOWN + 1.5), rayParams) or nil
 
 		local surface = nil
 		if isSolidSurface(forwardHit) and forwardHit.Normal.Y < 0.9 then
@@ -2006,10 +2616,15 @@ local function setupCharacter(char)
 			if not floorAhead then
 				surface = downHit
 			end
+		elseif isSolidSurface(backNormalHit) and backNormalHit.Normal.Y < 0.92 then
+			surface = backNormalHit
 		end
 
 		if surface then
 			lastSurfaceTime = now
+			if not isOnWall then
+				wallAnchorPos = root.Position
+			end
 			isOnWall = true
 			currentNormal = surface.Normal
 		elseif isOnWall and (now - lastSurfaceTime) > LOSE_SURFACE_GRACE then
@@ -2022,24 +2637,23 @@ local function setupCharacter(char)
 			return
 		end
 
-		hum.PlatformStand = true
-		hum.AutoRotate = false
+		hum.PlatformStand = false
+		hum.AutoRotate = true
 
 		local g = workspace.Gravity * root.AssemblyMass
 		vectorForce.Force = Vector3.new(0, g, 0)
 		vectorForce.Enabled = true
 
-		smoothedUp = safeLerpUnit(smoothedUp, currentNormal, math.clamp(dt * 15, 0, 1))
+		smoothedUp = safeLerpUnit(smoothedUp, currentNormal, math.clamp(dt * 16, 0, 1))
 
-		-- hover servo: hold the root at standing height from the surface
-		local legHeight = (rigType == "R6") and 2 or hum.HipHeight
-		local hoverHeight = legHeight + root.Size.Y / 2
+		local legHeight = (rigType == "R6") and 2.1 or math.max(1.8, hum.HipHeight)
+		local hoverHeight = legHeight + root.Size.Y * 0.45
 		local hoverVel = Vector3.new(0, 0, 0)
-		local surfHit = workspace:Raycast(root.Position, -currentNormal * (hoverHeight + 3), rayParams)
+		local surfHit = workspace:Raycast(root.Position, -currentNormal * (hoverHeight + 3.5), rayParams)
 		if isSolidSurface(surfHit) then
 			currentNormal = surfHit.Normal
 			local err = hoverHeight - surfHit.Distance
-			hoverVel = currentNormal * math.clamp(err * 12, -25, 25)
+			hoverVel = currentNormal * math.clamp(err * 18, -32, 32)
 		end
 
 		local rawForward, rawRight = getMoveInput(hum)
@@ -2062,24 +2676,21 @@ local function setupCharacter(char)
 		local wallRight = wallForward:Cross(smoothedUp).Unit
 
 		local wishDir = wallForward * rawForward + wallRight * rawRight
-		local isMoving = wishDir.Magnitude > 0.01
-		wallMoving = isMoving
-
-		if isMoving then
-			wallPhase = wallPhase + dt * hum.WalkSpeed * 0.45
+		if wishDir.Magnitude > 0.01 then
 			wishDir = wishDir.Unit
+			wallAnchorPos = nil
 			local targetRight = wishDir:Cross(smoothedUp).Unit
 			alignOri.CFrame = CFrame.fromMatrix(Vector3.new(0, 0, 0), targetRight, smoothedUp, -wishDir)
+			alignOri.Enabled = true
 			root.AssemblyLinearVelocity = wishDir * hum.WalkSpeed + hoverVel
 		else
-			local keepLook = projectOnPlane(root.CFrame.LookVector, smoothedUp)
-			if keepLook.Magnitude > 0.01 then
-				keepLook = keepLook.Unit
-				alignOri.CFrame = CFrame.fromMatrix(Vector3.new(0, 0, 0), keepLook:Cross(smoothedUp).Unit, smoothedUp, -keepLook)
+			if not wallAnchorPos then
+				wallAnchorPos = root.Position
 			end
-			root.AssemblyLinearVelocity = hoverVel
+			local planeDelta = projectOnPlane(wallAnchorPos - root.Position, currentNormal)
+			local stickVel = planeDelta * math.clamp(dt * 120, 0, 12)
+			root.AssemblyLinearVelocity = stickVel + hoverVel
 		end
-		alignOri.Enabled = true
 
 		if not isTyping() and UserInputService:IsKeyDown(Enum.KeyCode.Space) then
 			local normal = currentNormal
@@ -2089,11 +2700,7 @@ local function setupCharacter(char)
 		end
 	end
 
-	----------------------------------------------------------------
-	-- Which pose to show right now
-	----------------------------------------------------------------
 	local poseOn = false
-
 	local poses = (rigType == "R6") and POSE_R6 or POSE
 
 	local function computeTarget(now)
@@ -2102,9 +2709,14 @@ local function setupCharacter(char)
 		if W.mode == "zip" then return poses.zip end
 		if W.mode == "sling" then return poses.sling end
 		if W.mode == "hang" then return poses.hang(now) end
-		if W.mode == "invert" then return poses.invert(now) end
+		if W.mode == "invert" then
+			if invertAnimTrack and invertAnimTrack.IsPlaying then
+				return nil
+			end
+			return poses.invert(now)
+		end
 		if airMode and swingHeld then return poses.swing(now) end
-		if isOnWall then return poses.climb(now, wallMoving, wallPhase) end
+		if isOnWall then return nil end
 		if airMode then return nil end
 
 		local moving = hum.MoveDirection.Magnitude > 0.1
@@ -2146,19 +2758,20 @@ local function setupCharacter(char)
 		if trick then
 			s = trick.def.name
 		elseif W.mode == "swing" then
-			s = "Web swinging"
+			s = string.format("Web swinging (#%d)", qWebAnimToggle == 0 and 1 or qWebAnimToggle)
 		elseif W.mode == "zip" then
-			s = "Web zip"
+			s = string.format("Web zip (#%d)", qWebAnimToggle == 0 and 1 or qWebAnimToggle)
 		elseif W.mode == "sling" then
-			s = "Slingshot"
+			s = "Slingshot (Y anim)"
 		elseif W.mode == "hang" then
 			s = "Hanging"
 		elseif W.mode == "invert" then
-			s = "Upside-down hang"
+			s = invertFrozen and "Inverted (mid-freeze)" or "Inverted (loading)"
 		elseif airMode and swingHeld then
 			s = "Swinging"
 		elseif isOnWall then
-			s = "Climbing"
+			local em = getActiveClimbEmote()
+			s = string.format("Climbing [%s]", em and em.label or "emote")
 		end
 		s = "Status: " .. s
 		if s ~= lastStatus and statusLabel.Parent then
@@ -2167,13 +2780,9 @@ local function setupCharacter(char)
 		end
 	end
 
-	----------------------------------------------------------------
-	-- Main loop
-	----------------------------------------------------------------
 	local function step(dt)
 		local now = os.clock()
 
-		-- Sprint (+50) and Super Jump (+15)
 		applyBoost(boosts.speed, hum, features.sprint and sprintHeld and not isTyping())
 		if hum.UseJumpPower then
 			applyBoost(boosts.jumpP, hum, features.jump)
@@ -2183,7 +2792,6 @@ local function setupCharacter(char)
 			applyBoost(boosts.jumpP, hum, false)
 		end
 
-		-- one-shot requests from key presses
 		if req.pose then
 			req.pose = false
 			poseOn = features.tricks and not poseOn
@@ -2221,14 +2829,31 @@ local function setupCharacter(char)
 			wallStep(dt)
 		end
 
+		local shouldPlayClimbEmote = isOnWall and (not airMode) and (not trick) and (W.mode == "none")
+		if req.cycleEmote then
+			req.cycleEmote = false
+			if shouldPlayClimbEmote and #climbEmotes > 0 then
+				activeEmoteIndex = (activeEmoteIndex % #climbEmotes) + 1
+				saveConfig()
+				if refreshEmoteListUI then refreshEmoteListUI() end
+				syncClimbEmote(true, true)
+			end
+		else
+			syncClimbEmote(shouldPlayClimbEmote, false)
+		end
+
 		local target = computeTarget(now)
-		overrideAnim = target ~= nil and target ~= poses.sprint -- sprint keeps the run animation
+		overrideAnim = (not isOnWall) and (target ~= nil and target ~= poses.sprint)
 		applyPose(target, dt)
 		updateEffects()
 		updateStatus()
 	end
 
 	local function restoreAll(snap)
+		pcall(stopQWebAnim)
+		pcall(stopYWebAnim)
+		pcall(stopClimbEmote)
+		pcall(stopInvertAnim)
 		pcall(endWeb, false)
 		trick = nil
 		pcall(function()
