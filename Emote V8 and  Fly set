@@ -61,7 +61,11 @@ local keybinds = {
 	toggleGui = DEFAULT_KEYBINDS.toggleGui,
 }
 
+-- Biến chờ gán phím:
+-- listeningAction: cho các phím hệ thống trong tab Phím
+-- listeningItemTarget: { kind = "emote" | "anim", index = number }
 local listeningAction = nil
+local listeningItemTarget = nil
 
 local function cloneKeybinds(src)
 	local out = {}
@@ -133,7 +137,7 @@ local savedPresets = {}
 local activeStyleIndex = 1
 local isStandMode = false
 local activeStandIndex = 1
-local useAirFloor = true -- Khi bấm Z: tắt sàn vô hình để bay tự do theo chuột với dáng đứng X
+local useAirFloor = true
 
 local currentAnimTrack = nil
 local currentAnimId = ""
@@ -162,6 +166,13 @@ local function normalizeAnimId(rawText)
 		return "rbxassetid://" .. digits
 	end
 	return cleaned
+end
+
+local function normalizeKeyCodeName(rawKey)
+	if type(rawKey) == "string" and rawKey ~= "" and Enum.KeyCode[rawKey] then
+		return rawKey
+	end
+	return nil
 end
 
 local function extractNumericId(rawText)
@@ -230,6 +241,7 @@ local function deepCopyEmotes(src)
 				table.insert(copy, {
 					name = tostring(item.name or ("Emote " .. i)),
 					animId = id,
+					hotkey = normalizeKeyCodeName(item.hotkey),
 				})
 			end
 		elseif type(item) == "string" then
@@ -238,6 +250,7 @@ local function deepCopyEmotes(src)
 				table.insert(copy, {
 					name = "Emote " .. i,
 					animId = id,
+					hotkey = nil,
 				})
 			end
 		end
@@ -580,6 +593,7 @@ local syncAnimInputsToPack
 local updateAnimBadge
 local updatePackCycleLabel
 local rebuildSavedAnimsUI
+local rebuildEmoteListUI
 local packNameBox
 
 local function stopAnimChangerPack()
@@ -803,6 +817,28 @@ local function stopAllListEmotes()
 	stopCurrentEmoteTrack()
 end
 
+-- Hàm xóa hết phím tắt của từng Emote & từng Anim Pack
+local function clearAllEmoteHotkeys()
+	for _, item in ipairs(emoteList) do
+		item.hotkey = nil
+	end
+	persistEmotes()
+	if rebuildEmoteListUI then rebuildEmoteListUI() end
+end
+
+local function clearAllAnimHotkeys()
+	for _, item in ipairs(savedAnimPacks) do
+		item.hotkey = nil
+	end
+	persistAnimPacks()
+	if rebuildSavedAnimsUI then rebuildSavedAnimsUI() end
+end
+
+local function clearAllCustomItemHotkeys()
+	clearAllEmoteHotkeys()
+	clearAllAnimHotkeys()
+end
+
 -- Lấy Animation ID của kiểu bay / kiểu đứng (X)
 local function getDesiredAnimId()
 	if isStandMode then
@@ -876,8 +912,8 @@ screenGui.Name = "ProSurfFlightManagerGUI"
 screenGui.ResetOnSpawn = false
 screenGui.Parent = player:WaitForChild("PlayerGui")
 
-local GUI_FULL_SIZE = UDim2.new(0, 340, 0, 500)
-local GUI_MINI_SIZE = UDim2.new(0, 340, 0, 32)
+local GUI_FULL_SIZE = UDim2.new(0, 350, 0, 500)
+local GUI_MINI_SIZE = UDim2.new(0, 350, 0, 32)
 
 local mainFrame = Instance.new("Frame")
 mainFrame.Size = GUI_FULL_SIZE
@@ -1029,7 +1065,7 @@ for i = 1, 3 do
 	Instance.new("UICorner", selectBtn).CornerRadius = UDim.new(0, 6)
 
 	local idBox = Instance.new("TextBox")
-	idBox.Size = UDim2.new(0, 170, 0, 24)
+	idBox.Size = UDim2.new(0, 180, 0, 24)
 	idBox.Position = UDim2.new(0, 68, 0.5, -12)
 	idBox.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
 	idBox.Text = flightStyles[i].animId
@@ -1267,15 +1303,26 @@ stopEmotesBtn.Parent = emoteActionBar
 Instance.new("UICorner", stopEmotesBtn).CornerRadius = UDim.new(0, 6)
 
 local emoteInfoLbl = Instance.new("TextLabel")
-emoteInfoLbl.Size = UDim2.new(1, -86, 0, 18)
+emoteInfoLbl.Size = UDim2.new(1, -172, 0, 18)
 emoteInfoLbl.Position = UDim2.new(0, 8, 0, 64)
 emoteInfoLbl.BackgroundTransparency = 1
-emoteInfoLbl.Text = "DANH SÁCH EMOTE (0) - Tự lưu:"
+emoteInfoLbl.Text = "DANH SÁCH EMOTE (0):"
 emoteInfoLbl.TextColor3 = Color3.fromRGB(130, 225, 185)
 emoteInfoLbl.Font = Enum.Font.GothamBold
 emoteInfoLbl.TextSize = 10
 emoteInfoLbl.TextXAlignment = Enum.TextXAlignment.Left
 emoteInfoLbl.Parent = emoteTabFrame
+
+local resetEmoteKeysBtn = Instance.new("TextButton")
+resetEmoteKeysBtn.Size = UDim2.new(0, 84, 0, 18)
+resetEmoteKeysBtn.Position = UDim2.new(1, -162, 0, 64)
+resetEmoteKeysBtn.BackgroundColor3 = Color3.fromRGB(68, 52, 34)
+resetEmoteKeysBtn.Text = "Đặt lại phím"
+resetEmoteKeysBtn.TextColor3 = Color3.fromRGB(255, 215, 130)
+resetEmoteKeysBtn.Font = Enum.Font.GothamBold
+resetEmoteKeysBtn.TextSize = 9.5
+resetEmoteKeysBtn.Parent = emoteTabFrame
+Instance.new("UICorner", resetEmoteKeysBtn).CornerRadius = UDim.new(0, 5)
 
 local clearAllEmotesBtn = Instance.new("TextButton")
 clearAllEmotesBtn.Size = UDim2.new(0, 64, 0, 18)
@@ -1590,16 +1637,33 @@ updatePackCycleLabel = function()
 	end
 end
 
+local savedAnimsHeaderRow = Instance.new("Frame")
+savedAnimsHeaderRow.Size = UDim2.new(1, -8, 0, 22)
+savedAnimsHeaderRow.BackgroundTransparency = 1
+savedAnimsHeaderRow.LayoutOrder = nextAnimOrder()
+savedAnimsHeaderRow.Parent = animScroll
+
 local savedAnimsTitle = Instance.new("TextLabel")
-savedAnimsTitle.Size = UDim2.new(1, -8, 0, 20)
+savedAnimsTitle.Size = UDim2.new(1, -96, 1, 0)
+savedAnimsTitle.Position = UDim2.new(0, 2, 0, 0)
 savedAnimsTitle.BackgroundTransparency = 1
-savedAnimsTitle.Text = "SAVED ANIMS (TỰ ĐỘNG HOẠT ĐỘNG):"
+savedAnimsTitle.Text = "SAVED ANIMS (CÓ PHÍM TẮT):"
 savedAnimsTitle.TextColor3 = Color3.fromRGB(150, 205, 255)
 savedAnimsTitle.Font = Enum.Font.GothamBold
 savedAnimsTitle.TextSize = 10.5
 savedAnimsTitle.TextXAlignment = Enum.TextXAlignment.Left
-savedAnimsTitle.LayoutOrder = nextAnimOrder()
-savedAnimsTitle.Parent = animScroll
+savedAnimsTitle.Parent = savedAnimsHeaderRow
+
+local resetAnimKeysBtn = Instance.new("TextButton")
+resetAnimKeysBtn.Size = UDim2.new(0, 88, 0, 18)
+resetAnimKeysBtn.Position = UDim2.new(1, -88, 0.5, -9)
+resetAnimKeysBtn.BackgroundColor3 = Color3.fromRGB(68, 52, 34)
+resetAnimKeysBtn.Text = "Đặt lại phím"
+resetAnimKeysBtn.TextColor3 = Color3.fromRGB(255, 215, 130)
+resetAnimKeysBtn.Font = Enum.Font.GothamBold
+resetAnimKeysBtn.TextSize = 9.5
+resetAnimKeysBtn.Parent = savedAnimsHeaderRow
+Instance.new("UICorner", resetAnimKeysBtn).CornerRadius = UDim.new(0, 5)
 
 local savedAnimsContainer = Instance.new("Frame")
 savedAnimsContainer.Size = UDim2.new(1, -8, 0, 0)
@@ -2201,6 +2265,10 @@ applyNowBtn.MouseButton1Click:Connect(function()
 	startAnimChangerLoop(true)
 end)
 
+resetAnimKeysBtn.MouseButton1Click:Connect(function()
+	clearAllAnimHotkeys()
+end)
+
 rebuildSavedAnimsUI = function()
 	for _, child in ipairs(savedAnimsContainer:GetChildren()) do
 		if child:IsA("Frame") then
@@ -2210,6 +2278,8 @@ rebuildSavedAnimsUI = function()
 
 	for idx, item in ipairs(savedAnimPacks) do
 		local isSelected = animChangerActive and (idx == activePackCycleIndex)
+		local isListening = listeningItemTarget and listeningItemTarget.kind == "anim" and listeningItemTarget.index == idx
+		local hk = normalizeKeyCodeName(item.hotkey)
 
 		local row = Instance.new("Frame")
 		row.Size = UDim2.new(1, 0, 0, 28)
@@ -2220,10 +2290,10 @@ rebuildSavedAnimsUI = function()
 		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
 
 		local loadBtn = Instance.new("TextButton")
-		loadBtn.Size = UDim2.new(1, -34, 1, 0)
+		loadBtn.Size = UDim2.new(1, -104, 1, 0)
 		loadBtn.Position = UDim2.new(0, 6, 0, 0)
 		loadBtn.BackgroundTransparency = 1
-		local prefix = isSelected and "▶ [ĐANG DÙNG] " or "▶ "
+		local prefix = isSelected and "▶ [BẬT] " or "▶ "
 		loadBtn.Text = prefix .. tostring(item.name or ("Pack #" .. idx))
 		loadBtn.TextColor3 = isSelected and Color3.fromRGB(130, 255, 195) or Color3.fromRGB(235, 240, 250)
 		loadBtn.Font = Enum.Font.GothamSemibold
@@ -2232,9 +2302,21 @@ rebuildSavedAnimsUI = function()
 		loadBtn.TextTruncate = Enum.TextTruncate.AtEnd
 		loadBtn.Parent = row
 
+		local bindBtn = Instance.new("TextButton")
+		bindBtn.Size = UDim2.new(0, 64, 0, 20)
+		bindBtn.Position = UDim2.new(1, -93, 0.5, -10)
+		bindBtn.BackgroundColor3 = isListening and Color3.fromRGB(220, 145, 30) or (hk and Color3.fromRGB(48, 82, 130) or Color3.fromRGB(46, 49, 60))
+		bindBtn.Text = isListening and "Nhấn..." or (hk or "Phím")
+		bindBtn.TextColor3 = isListening and Color3.fromRGB(255, 255, 255) or (hk and Color3.fromRGB(130, 225, 255) or Color3.fromRGB(175, 180, 195))
+		bindBtn.Font = Enum.Font.GothamBold
+		bindBtn.TextSize = 9.5
+		bindBtn.TextTruncate = Enum.TextTruncate.AtEnd
+		bindBtn.Parent = row
+		Instance.new("UICorner", bindBtn).CornerRadius = UDim.new(0, 5)
+
 		local delBtn = Instance.new("TextButton")
 		delBtn.Size = UDim2.new(0, 24, 0, 20)
-		delBtn.Position = UDim2.new(1, -27, 0.5, -10)
+		delBtn.Position = UDim2.new(1, -26, 0.5, -10)
 		delBtn.BackgroundColor3 = Color3.fromRGB(165, 45, 55)
 		delBtn.Text = "X"
 		delBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -2248,7 +2330,27 @@ rebuildSavedAnimsUI = function()
 			activateAnimPack(item.pack, item.name or ("Pack #" .. idx), true)
 		end)
 
+		bindBtn.MouseButton1Click:Connect(function()
+			listeningAction = nil
+			if isListening then
+				listeningItemTarget = nil
+			else
+				listeningItemTarget = { kind = "anim", index = idx }
+			end
+			rebuildEmoteListUI()
+			rebuildSavedAnimsUI()
+		end)
+
+		bindBtn.MouseButton2Click:Connect(function()
+			item.hotkey = nil
+			persistAnimPacks()
+			rebuildSavedAnimsUI()
+		end)
+
 		delBtn.MouseButton1Click:Connect(function()
+			if listeningItemTarget and listeningItemTarget.kind == "anim" and listeningItemTarget.index == idx then
+				listeningItemTarget = nil
+			end
 			table.remove(savedAnimPacks, idx)
 			if activePackCycleIndex == idx then
 				activePackCycleIndex = 0
@@ -2273,6 +2375,7 @@ saveAnimPackBtn.MouseButton1Click:Connect(function()
 	table.insert(savedAnimPacks, 1, {
 		name = customName,
 		pack = normalizedPack,
+		hotkey = nil,
 	})
 	activePackCycleIndex = 1
 	currentPackName = customName
@@ -2298,15 +2401,15 @@ local keyGuideLabel = Instance.new("TextLabel")
 keyGuideLabel.Size = UDim2.new(1, -16, 0, 22)
 keyGuideLabel.Position = UDim2.new(0, 8, 0, 0)
 keyGuideLabel.BackgroundTransparency = 1
-keyGuideLabel.Text = "Bấm vào nút phím rồi nhấn phím mới bất kỳ để đổi"
+keyGuideLabel.Text = "Bấm nút phím rồi nhấn phím mới (Backspace để xóa phím Emote/Anim)"
 keyGuideLabel.TextColor3 = Color3.fromRGB(160, 185, 220)
 keyGuideLabel.Font = Enum.Font.Gotham
-keyGuideLabel.TextSize = 11
+keyGuideLabel.TextSize = 10
 keyGuideLabel.TextXAlignment = Enum.TextXAlignment.Left
 keyGuideLabel.Parent = keysTabFrame
 
 local keyScroll = Instance.new("ScrollingFrame")
-keyScroll.Size = UDim2.new(1, -16, 0, 374)
+keyScroll.Size = UDim2.new(1, -16, 0, 344)
 keyScroll.Position = UDim2.new(0, 8, 0, 24)
 keyScroll.BackgroundColor3 = Color3.fromRGB(23, 26, 35)
 keyScroll.BorderSizePixel = 0
@@ -2411,16 +2514,30 @@ for idx, def in ipairs(bindDefinitions) do
 	bindButtons[def.action] = keyBtn
 
 	keyBtn.MouseButton1Click:Connect(function()
+		listeningItemTarget = nil
 		listeningAction = def.action
 		refreshKeybindButtons()
+		rebuildEmoteListUI()
+		rebuildSavedAnimsUI()
 	end)
 end
 
+local clearItemKeysBtn = Instance.new("TextButton")
+clearItemKeysBtn.Size = UDim2.new(1, -16, 0, 26)
+clearItemKeysBtn.Position = UDim2.new(0, 8, 0, 374)
+clearItemKeysBtn.BackgroundColor3 = Color3.fromRGB(115, 78, 36)
+clearItemKeysBtn.Text = "Xóa hết phím tắt Emote & Anim"
+clearItemKeysBtn.TextColor3 = Color3.fromRGB(255, 230, 175)
+clearItemKeysBtn.Font = Enum.Font.GothamBold
+clearItemKeysBtn.TextSize = 11
+clearItemKeysBtn.Parent = keysTabFrame
+Instance.new("UICorner", clearItemKeysBtn).CornerRadius = UDim.new(0, 6)
+
 local resetKeysBtn = Instance.new("TextButton")
 resetKeysBtn.Size = UDim2.new(1, -16, 0, 28)
-resetKeysBtn.Position = UDim2.new(0, 8, 0, 404)
+resetKeysBtn.Position = UDim2.new(0, 8, 0, 405)
 resetKeysBtn.BackgroundColor3 = Color3.fromRGB(150, 55, 65)
-resetKeysBtn.Text = "Khôi phục phím mặc định"
+resetKeysBtn.Text = "Đặt lại tất cả phím về mặc định"
 resetKeysBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 resetKeysBtn.Font = Enum.Font.GothamBold
 resetKeysBtn.TextSize = 11.5
@@ -2440,10 +2557,11 @@ local function switchTab(tabIndex)
 		end
 	end
 
-	if tabIndex ~= 4 then
-		listeningAction = nil
-		refreshKeybindButtons()
-	end
+	listeningAction = nil
+	listeningItemTarget = nil
+	refreshKeybindButtons()
+	if rebuildEmoteListUI then rebuildEmoteListUI() end
+	if rebuildSavedAnimsUI then rebuildSavedAnimsUI() end
 end
 
 for idx, btn in pairs(tabButtons) do
@@ -2478,7 +2596,6 @@ end
 local draggingEmoteIndex = nil
 local dragEmoteConn = nil
 local dragEmoteEndConn = nil
-local rebuildEmoteListUI
 
 local function moveEmoteItem(fromIdx, toIdx)
 	if fromIdx == toIdx then return end
@@ -2545,7 +2662,7 @@ local function startEmoteDrag(sourceIndex)
 end
 
 rebuildEmoteListUI = function()
-	emoteInfoLbl.Text = string.format("DANH SÁCH EMOTE (%d) - Tự lưu:", #emoteList)
+	emoteInfoLbl.Text = string.format("DANH SÁCH EMOTE (%d):", #emoteList)
 
 	for _, child in ipairs(emoteScroll:GetChildren()) do
 		if child:IsA("Frame") then
@@ -2556,6 +2673,8 @@ rebuildEmoteListUI = function()
 	for idx, item in ipairs(emoteList) do
 		local isSelected = (idx == activeEmoteIndex)
 		local isBeingDragged = (idx == draggingEmoteIndex)
+		local isListening = listeningItemTarget and listeningItemTarget.kind == "emote" and listeningItemTarget.index == idx
+		local hk = normalizeKeyCodeName(item.hotkey)
 
 		local row = Instance.new("Frame")
 		row.Size = UDim2.new(1, -8, 0, 28)
@@ -2584,10 +2703,10 @@ rebuildEmoteListUI = function()
 		end)
 
 		local playBtn = Instance.new("TextButton")
-		playBtn.Size = UDim2.new(1, -62, 1, 0)
+		playBtn.Size = UDim2.new(1, -128, 1, 0)
 		playBtn.Position = UDim2.new(0, 32, 0, 0)
 		playBtn.BackgroundTransparency = 1
-		local stateTag = isSelected and (isEmotePaused and "⏸ [DỪNG] " or "▶ [ĐANG CHẠY] ") or (tostring(idx) .. ". ")
+		local stateTag = isSelected and (isEmotePaused and "⏸ " or "▶ ") or (tostring(idx) .. ". ")
 		playBtn.Text = stateTag .. tostring(item.name or ("Emote " .. idx))
 		playBtn.TextColor3 = isSelected and (isEmotePaused and Color3.fromRGB(255, 215, 125) or Color3.fromRGB(130, 255, 195)) or Color3.fromRGB(235, 240, 250)
 		playBtn.Font = Enum.Font.GothamSemibold
@@ -2595,6 +2714,18 @@ rebuildEmoteListUI = function()
 		playBtn.TextXAlignment = Enum.TextXAlignment.Left
 		playBtn.TextTruncate = Enum.TextTruncate.AtEnd
 		playBtn.Parent = row
+
+		local bindBtn = Instance.new("TextButton")
+		bindBtn.Size = UDim2.new(0, 62, 0, 20)
+		bindBtn.Position = UDim2.new(1, -92, 0.5, -10)
+		bindBtn.BackgroundColor3 = isListening and Color3.fromRGB(220, 145, 30) or (hk and Color3.fromRGB(48, 82, 130) or Color3.fromRGB(46, 51, 64))
+		bindBtn.Text = isListening and "Nhấn..." or (hk or "Phím")
+		bindBtn.TextColor3 = isListening and Color3.fromRGB(255, 255, 255) or (hk and Color3.fromRGB(130, 225, 255) or Color3.fromRGB(175, 180, 195))
+		bindBtn.Font = Enum.Font.GothamBold
+		bindBtn.TextSize = 9.5
+		bindBtn.TextTruncate = Enum.TextTruncate.AtEnd
+		bindBtn.Parent = row
+		Instance.new("UICorner", bindBtn).CornerRadius = UDim.new(0, 5)
 
 		local delBtn = Instance.new("TextButton")
 		delBtn.Size = UDim2.new(0, 24, 0, 20)
@@ -2615,7 +2746,27 @@ rebuildEmoteListUI = function()
 			updateStatusText()
 		end)
 
+		bindBtn.MouseButton1Click:Connect(function()
+			listeningAction = nil
+			if isListening then
+				listeningItemTarget = nil
+			else
+				listeningItemTarget = { kind = "emote", index = idx }
+			end
+			rebuildEmoteListUI()
+			rebuildSavedAnimsUI()
+		end)
+
+		bindBtn.MouseButton2Click:Connect(function()
+			item.hotkey = nil
+			persistEmotes()
+			rebuildEmoteListUI()
+		end)
+
 		delBtn.MouseButton1Click:Connect(function()
+			if listeningItemTarget and listeningItemTarget.kind == "emote" and listeningItemTarget.index == idx then
+				listeningItemTarget = nil
+			end
 			local removingCurrent = (idx == activeEmoteIndex)
 			table.remove(emoteList, idx)
 			if removingCurrent then
@@ -2644,11 +2795,16 @@ addEmoteBtn.MouseButton1Click:Connect(function()
 	table.insert(emoteList, {
 		name = customName,
 		animId = normId,
+		hotkey = nil,
 	})
 	persistEmotes()
 	emoteNameInput.Text = ""
 	emoteIdInput.Text = ""
 	rebuildEmoteListUI()
+end)
+
+resetEmoteKeysBtn.MouseButton1Click:Connect(function()
+	clearAllEmoteHotkeys()
 end)
 
 nextEmoteBtn.MouseButton1Click:Connect(function()
@@ -2674,6 +2830,7 @@ end)
 
 clearAllEmotesBtn.MouseButton1Click:Connect(function()
 	stopAllListEmotes()
+	listeningItemTarget = nil
 	emoteList = {}
 	persistEmotes()
 	refreshEmoteActionButtons()
@@ -2681,10 +2838,17 @@ clearAllEmotesBtn.MouseButton1Click:Connect(function()
 	updateStatusText()
 end)
 
+clearItemKeysBtn.MouseButton1Click:Connect(function()
+	listeningItemTarget = nil
+	clearAllCustomItemHotkeys()
+end)
+
 resetKeysBtn.MouseButton1Click:Connect(function()
 	keybinds = cloneKeybinds(DEFAULT_KEYBINDS)
 	listeningAction = nil
+	listeningItemTarget = nil
 	persistActiveConfig()
+	clearAllCustomItemHotkeys()
 	refreshKeybindButtons()
 	updateStatusText()
 end)
@@ -3087,7 +3251,45 @@ end
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
 
-	-- Ưu tiên xử lý khi đang chờ bấm phím mới trong tab Phím
+	-- Ưu tiên 1: đang chờ gán phím cho Emote hoặc Anim Pack
+	if listeningItemTarget then
+		local target = listeningItemTarget
+		if input.KeyCode == Enum.KeyCode.Escape then
+			listeningItemTarget = nil
+			rebuildEmoteListUI()
+			rebuildSavedAnimsUI()
+			return
+		end
+		if input.KeyCode == Enum.KeyCode.Backspace or input.KeyCode == Enum.KeyCode.Delete then
+			if target.kind == "emote" and emoteList[target.index] then
+				emoteList[target.index].hotkey = nil
+				persistEmotes()
+			elseif target.kind == "anim" and savedAnimPacks[target.index] then
+				savedAnimPacks[target.index].hotkey = nil
+				persistAnimPacks()
+			end
+			listeningItemTarget = nil
+			rebuildEmoteListUI()
+			rebuildSavedAnimsUI()
+			return
+		end
+		if input.KeyCode ~= Enum.KeyCode.Unknown then
+			local chosenKey = input.KeyCode.Name
+			if target.kind == "emote" and emoteList[target.index] then
+				emoteList[target.index].hotkey = chosenKey
+				persistEmotes()
+			elseif target.kind == "anim" and savedAnimPacks[target.index] then
+				savedAnimPacks[target.index].hotkey = chosenKey
+				persistAnimPacks()
+			end
+			listeningItemTarget = nil
+			rebuildEmoteListUI()
+			rebuildSavedAnimsUI()
+		end
+		return
+	end
+
+	-- Ưu tiên 2: đang chờ đổi phím hệ thống trong tab Phím
 	if listeningAction then
 		if input.KeyCode == Enum.KeyCode.Escape then
 			listeningAction = nil
@@ -3112,6 +3314,26 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if codeName == keybinds.toggleGui then
 		screenGui.Enabled = not screenGui.Enabled
 		return
+	end
+
+	-- Kiểm tra phím tắt đã gán cho từng Emote
+	for idx, item in ipairs(emoteList) do
+		if item.hotkey == codeName then
+			playEmoteAtIndex(idx, true)
+			refreshEmoteActionButtons()
+			rebuildEmoteListUI()
+			updateStatusText()
+			return
+		end
+	end
+
+	-- Kiểm tra phím tắt đã gán cho từng Anim Pack
+	for idx, item in ipairs(savedAnimPacks) do
+		if item.hotkey == codeName and type(item.pack) == "table" then
+			activePackCycleIndex = idx
+			activateAnimPack(item.pack, item.name or ("Pack #" .. idx), true)
+			return
+		end
 	end
 
 	if codeName == keybinds.toggleFly then
