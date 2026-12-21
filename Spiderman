@@ -1,10 +1,10 @@
 --[=[
-    SPIDERMAN GUI v2.1  (LocalScript)
-    - Q: Auto swing / web zip (alternates anim 75393106626086 / 97619860065816)
-    - Y: Slingshot (plays anim 97619860065816)
-    - P (invert): plays anim 133018719060575, freezes at mid-pose (no loop back to start)
-    - Climbing: plays saved climb emote list (default: run = 107847935664262) + sticks to wall when idle
-    - M (configurable in Settings): cycle climb emote list while Climbing
+    SPIDERMAN GUI v2.4  (LocalScript)
+    - Wall Climb v2: multi-ray findWall + BodyVelocity/BodyGyro + character's native climb anim
+    - Q: Auto swing / web zip (cycles saved Q animation list in order)
+    - Y: Slingshot (cycles saved Y animation list in order)
+    - P (invert): cycles saved P animation list, plays & freezes at mid-pose
+    - Web tab: manage & delete animations for Q, Y, P separately
     - Settings tab: customize all keybinds + multi-fallback JSON save (Global + PlaceId)
 ]=]
 
@@ -35,18 +35,17 @@ local CREATOR_USER_ID = 8990439759
 local WEB_TEXTURE_ID = ""
 local WEB_SPLAT_IMAGE_ID = ""
 
-local Q_WEB_ANIM_IDS = {
-	"75393106626086", -- Animation 1
-	"97619860065816", -- Animation 2
+local DEFAULT_Q_ANIMS = {
+	{ label = "swing_1", id = "75393106626086" },
+	{ label = "swing_2", id = "97619860065816" },
 }
-local Y_WEB_ANIM_ID = "97619860065816"
-
-local INVERT_ANIM_ID = "133018719060575"
-local INVERT_FREEZE_RATIO = 0.5 -- 0.5 = mid-point of animation
-
-local DEFAULT_CLIMB_EMOTES = {
-	{ label = "run", id = "107847935664262" },
+local DEFAULT_Y_ANIMS = {
+	{ label = "sling_1", id = "97619860065816" },
 }
+local DEFAULT_P_ANIMS = {
+	{ label = "invert_1", id = "133018719060575" },
+}
+local INVERT_FREEZE_RATIO = 0.5
 
 local DEFAULT_KEYBINDS = {
 	menu = "RightShift",
@@ -56,7 +55,6 @@ local DEFAULT_KEYBINDS = {
 	hang = "U",
 	climb = "F",
 	rotate = "V",
-	cycle_emote = "M",
 	jump = "T",
 	sense = "H",
 	invert = "P",
@@ -71,7 +69,6 @@ local KEYBIND_ORDER = {
 	{ key = "menu", label = "Show / Hide Menu" },
 	{ key = "climb", label = "Toggle Climb" },
 	{ key = "rotate", label = "Rotate Climb" },
-	{ key = "cycle_emote", label = "Cycle Climb Emote" },
 	{ key = "web", label = "Web Swing / Zip" },
 	{ key = "sling", label = "Slingshot" },
 	{ key = "hang", label = "Hang" },
@@ -106,8 +103,11 @@ local SLING_COOLDOWN = 1.0
 local SENSE_RANGE = 70
 local SENSE_ALERT_RANGE = 35
 
-local WALL_CHECK_FORWARD = 4.2
-local WALL_CHECK_DOWN = 6.5
+-- Wall Climb v2 tuning
+local CLIMB_SPEED = 20
+local STICK_FORCE = 22
+local RAY_DISTANCE = 4.6
+
 local LOSE_SURFACE_GRACE = 0.35
 local JUMP_COOLDOWN = 0.35
 local POSE_SPEED = 14
@@ -132,19 +132,30 @@ local function sanitizeAnimId(raw)
 	return s or ""
 end
 
-local function cloneEmotes(src)
+local function cloneAnimList(src, fallback)
 	local out = {}
-	for i, item in ipairs(src) do
-		local id = sanitizeAnimId(item.id)
-		if id ~= "" then
-			table.insert(out, {
-				label = tostring(item.label or ("emote_" .. i)),
-				id = id,
-			})
+	if type(src) == "table" then
+		for i, item in ipairs(src) do
+			if type(item) == "table" then
+				local id = sanitizeAnimId(item.id)
+				if id ~= "" then
+					table.insert(out, {
+						label = tostring(item.label or ("anim_" .. i)),
+						id = id,
+					})
+				end
+			else
+				local id = sanitizeAnimId(item)
+				if id ~= "" then
+					table.insert(out, { label = "anim_" .. i, id = id })
+				end
+			end
 		end
 	end
-	if #out == 0 then
-		table.insert(out, { label = "run", id = "107847935664262" })
+	if #out == 0 and fallback then
+		for i, item in ipairs(fallback) do
+			table.insert(out, { label = item.label, id = item.id })
+		end
 	end
 	return out
 end
@@ -207,9 +218,7 @@ local CONFIG_FLAT_FILE = "SpidermanGui_Config_" .. tostring(game.PlaceId) .. ".j
 
 local function ensureConfigFolder()
 	local mk = getMakeFolderFn()
-	if mk then
-		pcall(mk, CONFIG_DIR)
-	end
+	if mk then pcall(mk, CONFIG_DIR) end
 end
 
 local function readTextFile(path)
@@ -218,14 +227,10 @@ local function readTextFile(path)
 	local isf = getIsFileFn()
 	if isf then
 		local ok, exists = pcall(isf, path)
-		if not ok or not exists then
-			return nil
-		end
+		if not ok or not exists then return nil end
 	end
 	local ok, data = pcall(rf, path)
-	if ok and type(data) == "string" and #data > 0 then
-		return data
-	end
+	if ok and type(data) == "string" and #data > 0 then return data end
 	return nil
 end
 
@@ -233,68 +238,73 @@ local function writeTextFile(path, content)
 	local wf = getWriteFileFn()
 	if not wf then return false end
 	ensureConfigFolder()
-	local ok = pcall(wf, path, content)
-	return ok == true
+	return pcall(wf, path, content) == true
 end
 
 local function parseConfigJson(raw)
 	if type(raw) ~= "string" or raw == "" then return nil end
 	local ok, data = pcall(function() return HttpService:JSONDecode(raw) end)
-	if ok and type(data) == "table" then
-		return data
-	end
+	if ok and type(data) == "table" then return data end
 	return nil
 end
 
+local function clampIdx(idx, list)
+	if type(idx) ~= "number" then return 1 end
+	return math.clamp(math.floor(idx), 1, math.max(1, #list))
+end
+
 local function loadConfig()
-	local emotes = cloneEmotes(DEFAULT_CLIMB_EMOTES)
+	local qAnims = cloneAnimList(nil, DEFAULT_Q_ANIMS)
+	local yAnims = cloneAnimList(nil, DEFAULT_Y_ANIMS)
+	local pAnims = cloneAnimList(nil, DEFAULT_P_ANIMS)
 	local keybinds = cloneKeybinds(DEFAULT_KEYBINDS)
-	local emoteIndex = 1
+	local qIndex, yIndex, pIndex = 1, 1, 1
 	local loadedFromDisk = false
 
-	local candidates = { CONFIG_PLACE_FILE, CONFIG_FLAT_FILE, CONFIG_GLOBAL_FILE }
-	for _, path in ipairs(candidates) do
-		local raw = readTextFile(path)
-		local data = parseConfigJson(raw)
+	local function applyTable(data)
+		if type(data.qAnims) == "table" then qAnims = cloneAnimList(data.qAnims, DEFAULT_Q_ANIMS) end
+		if type(data.yAnims) == "table" then yAnims = cloneAnimList(data.yAnims, DEFAULT_Y_ANIMS) end
+		if type(data.pAnims) == "table" then pAnims = cloneAnimList(data.pAnims, DEFAULT_P_ANIMS) end
+		if type(data.keybinds) == "table" then keybinds = cloneKeybinds(data.keybinds) end
+		qIndex = clampIdx(data.qIndex, qAnims)
+		yIndex = clampIdx(data.yIndex, yAnims)
+		pIndex = clampIdx(data.pIndex, pAnims)
+	end
+
+	for _, path in ipairs({ CONFIG_PLACE_FILE, CONFIG_FLAT_FILE, CONFIG_GLOBAL_FILE }) do
+		local data = parseConfigJson(readTextFile(path))
 		if data then
-			if type(data.climbEmotes) == "table" then
-				emotes = cloneEmotes(data.climbEmotes)
-			end
-			if type(data.keybinds) == "table" then
-				keybinds = cloneKeybinds(data.keybinds)
-			end
-			if type(data.emoteIndex) == "number" then
-				emoteIndex = math.clamp(math.floor(data.emoteIndex), 1, #emotes)
-			end
+			applyTable(data)
 			loadedFromDisk = true
 			break
 		end
 	end
 
 	if not loadedFromDisk and type(ENV.SpidermanGuiConfig) == "table" then
-		local data = ENV.SpidermanGuiConfig
-		if type(data.climbEmotes) == "table" then
-			emotes = cloneEmotes(data.climbEmotes)
-		end
-		if type(data.keybinds) == "table" then
-			keybinds = cloneKeybinds(data.keybinds)
-		end
-		if type(data.emoteIndex) == "number" then
-			emoteIndex = math.clamp(math.floor(data.emoteIndex), 1, #emotes)
-		end
+		applyTable(ENV.SpidermanGuiConfig)
 	end
 
-	return emotes, keybinds, emoteIndex
+	return qAnims, yAnims, pAnims, keybinds, qIndex, yIndex, pIndex
 end
 
-local climbEmotes, keybinds, activeEmoteIndex = loadConfig()
+local qAnims, yAnims, pAnims, keybinds, qIndex, yIndex, pIndex = loadConfig()
 local saveStatusText = ""
+
+local animBanks = {
+	Q = { list = qAnims, fallback = DEFAULT_Q_ANIMS, getIdx = function() return qIndex end, setIdx = function(v) qIndex = v end },
+	Y = { list = yAnims, fallback = DEFAULT_Y_ANIMS, getIdx = function() return yIndex end, setIdx = function(v) yIndex = v end },
+	P = { list = pAnims, fallback = DEFAULT_P_ANIMS, getIdx = function() return pIndex end, setIdx = function(v) pIndex = v end },
+}
 
 local function saveConfig()
 	local payload = {
-		climbEmotes = cloneEmotes(climbEmotes),
+		qAnims = cloneAnimList(qAnims, DEFAULT_Q_ANIMS),
+		yAnims = cloneAnimList(yAnims, DEFAULT_Y_ANIMS),
+		pAnims = cloneAnimList(pAnims, DEFAULT_P_ANIMS),
 		keybinds = cloneKeybinds(keybinds),
-		emoteIndex = activeEmoteIndex,
+		qIndex = qIndex,
+		yIndex = yIndex,
+		pIndex = pIndex,
 	}
 	ENV.SpidermanGuiConfig = payload
 
@@ -303,11 +313,7 @@ local function saveConfig()
 	local ok2 = writeTextFile(CONFIG_GLOBAL_FILE, encoded)
 	local ok3 = writeTextFile(CONFIG_FLAT_FILE, encoded)
 
-	if ok1 or ok2 or ok3 then
-		saveStatusText = "Saved"
-	else
-		saveStatusText = "Session only (no file IO)"
-	end
+	saveStatusText = (ok1 or ok2 or ok3) and "Saved" or "Session only (no file IO)"
 end
 
 local function getKeyCode(actionName)
@@ -326,15 +332,13 @@ local unloaded = false
 local charCleanup = nil
 local listeningAction = nil
 local refreshKeybindUI = nil
-local refreshEmoteListUI = nil
-local forceClimbEmoteReload = nil
+local refreshWebAnimUI = nil
 
 local sprintHeld = false
 local qDown = false
 local qDownTime = 0
 local swingHeld = false
 local mmbDown = false
-local qWebAnimToggle = 0
 
 local req = {
 	zip = false,
@@ -344,7 +348,6 @@ local req = {
 	trick = nil,
 	pose = false,
 	rotate = false,
-	cycleEmote = false,
 }
 
 local isOnWall = false
@@ -795,158 +798,173 @@ masterUI = createToggle(pages.Main, 1, "Spidey Mode (All)", "Turns every Spidey 
 	end
 	masterUI.setVisual(s)
 end)
-addInfo(pages.Main, 2, 254,
+addInfo(pages.Main, 2, 240,
 	"Controls (configurable in Settings)\n" ..
-	"Q hold/tap: auto web swing / zip (anim 1/2)\n" ..
-	"Y: slingshot (anim 97619860065816)\n" ..
-	"U: hang     F: wall climb     V: rotate climb\n" ..
-	"M: cycle saved climb emote list while climbing\n" ..
+	"Q hold/tap: auto web swing / zip (cycles Q list)\n" ..
+	"Y: slingshot (cycles Y list)\n" ..
+	"U: hang     F: wall climb v2     V: rotate climb\n" ..
 	"T: super jump     Left Shift: sprint\n" ..
 	"H: spider sense     Middle Mouse: distance\n" ..
-	"J: pose     K: idle stance     P: upside-down (133018719060575 mid-freeze)\n" ..
+	"J: pose     K: idle stance     P: invert (cycles P list)\n" ..
 	"Z / X / C: airtricks 1-3 (S + Z/X/C: 4-6)\n" ..
 	"Right Shift: show / hide menu")
 
-makeFeatureToggle(pages.Movement, 1, "climb", "Spidey Climb", "Walk on walls & ceilings, stick when idle")
+makeFeatureToggle(pages.Movement, 1, "climb", "Spidey Climb v2", "Multi-ray wall stick + native climb anim")
 makeFeatureToggle(pages.Movement, 2, "jump", "Super Jump", "+15 JumpPower")
 makeFeatureToggle(pages.Movement, 3, "sprint", "Spidey Sprint", "Hold sprint key for +50 speed")
 
 makeFeatureToggle(pages.Web, 1, "web", "Web Swing", "Swing/zip, sling, hang, invert")
 makeFeatureToggle(pages.Web, 2, "indicator", "Distance Indicator", "Hold Middle Mouse to see distance")
-addInfo(pages.Web, 3, 110,
-	"Q alternates anim 75393106626086 / 97619860065816. Y slingshot plays 97619860065816. " ..
-	"P plays 133018719060575 and freezes at mid-pose.")
-
-makeFeatureToggle(pages.Abilities, 1, "sense", "Spider Sense", "Outlines nearby players")
-makeFeatureToggle(pages.Abilities, 2, "tricks", "Airtricks & Pose", "Flips + pose")
-makeFeatureToggle(pages.Abilities, 3, "idle", "Spidey Idle", "Custom idle stance")
 
 ----------------------------------------------------------------------
--- Climb Emote List UI (in Abilities)
+-- Separate Animation Lists for Q, Y, P (in Web tab)
 ----------------------------------------------------------------------
-local emoteCard = addCard(pages.Abilities, 224, 4)
+local selectedAnimKey = "Q"
+local webAnimCard = addCard(pages.Web, 224, 3)
 
-local emoteHeader = makeLabel(emoteCard, {
-	Text = "Climb Emote List (Cycle key: M)",
+local webAnimHeader = makeLabel(webAnimCard, {
+	Text = "Q / Y / P Animation Lists",
 	Font = Enum.Font.GothamBold,
 	TextSize = 13,
 	Position = UDim2.new(0, 10, 0, 6),
-	Size = UDim2.new(1, -20, 0, 18),
+	Size = UDim2.new(1, -120, 0, 18),
 })
 
-local nameBox = Instance.new("TextBox")
-nameBox.PlaceholderText = "Name (e.g. sit)"
-nameBox.Text = ""
-nameBox.ClearTextOnFocus = false
-nameBox.Position = UDim2.new(0, 10, 0, 28)
-nameBox.Size = UDim2.new(0, 92, 0, 26)
-nameBox.BackgroundColor3 = Color3.fromRGB(22, 26, 44)
-nameBox.TextColor3 = THEME.text
-nameBox.PlaceholderColor3 = THEME.sub
-nameBox.Font = Enum.Font.Gotham
-nameBox.TextSize = 11
-nameBox.Parent = emoteCard
-round(nameBox, 6)
+local keySwitchBtns = {}
+for idx, kName in ipairs({ "Q", "Y", "P" }) do
+	local b = Instance.new("TextButton")
+	b.Text = kName
+	b.Position = UDim2.new(1, -108 + (idx - 1) * 34, 0, 5)
+	b.Size = UDim2.new(0, 30, 0, 20)
+	b.BackgroundColor3 = THEME.dark
+	b.TextColor3 = THEME.text
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 11
+	b.Parent = webAnimCard
+	round(b, 5)
+	keySwitchBtns[kName] = b
+	conn(b.MouseButton1Click, function()
+		selectedAnimKey = kName
+		if refreshWebAnimUI then refreshWebAnimUI() end
+	end)
+end
 
-local idBox = Instance.new("TextBox")
-idBox.PlaceholderText = "Emote / Anim ID"
-idBox.Text = ""
-idBox.ClearTextOnFocus = false
-idBox.Position = UDim2.new(0, 108, 0, 28)
-idBox.Size = UDim2.new(0, 148, 0, 26)
-idBox.BackgroundColor3 = Color3.fromRGB(22, 26, 44)
-idBox.TextColor3 = THEME.text
-idBox.PlaceholderColor3 = THEME.sub
-idBox.Font = Enum.Font.Gotham
-idBox.TextSize = 11
-idBox.Parent = emoteCard
-round(idBox, 6)
+local wNameBox = Instance.new("TextBox")
+wNameBox.PlaceholderText = "Name (e.g. swing_3)"
+wNameBox.Text = ""
+wNameBox.ClearTextOnFocus = false
+wNameBox.Position = UDim2.new(0, 10, 0, 30)
+wNameBox.Size = UDim2.new(0, 92, 0, 26)
+wNameBox.BackgroundColor3 = Color3.fromRGB(22, 26, 44)
+wNameBox.TextColor3 = THEME.text
+wNameBox.PlaceholderColor3 = THEME.sub
+wNameBox.Font = Enum.Font.Gotham
+wNameBox.TextSize = 11
+wNameBox.Parent = webAnimCard
+round(wNameBox, 6)
 
-local addEmoteBtn = Instance.new("TextButton")
-addEmoteBtn.Text = "Add"
-addEmoteBtn.Position = UDim2.new(0, 262, 0, 28)
-addEmoteBtn.Size = UDim2.new(0, 52, 0, 26)
-addEmoteBtn.BackgroundColor3 = THEME.blue
-addEmoteBtn.TextColor3 = Color3.new(1, 1, 1)
-addEmoteBtn.Font = Enum.Font.GothamBold
-addEmoteBtn.TextSize = 11
-addEmoteBtn.Parent = emoteCard
-round(addEmoteBtn, 6)
+local wIdBox = Instance.new("TextBox")
+wIdBox.PlaceholderText = "Anim ID"
+wIdBox.Text = ""
+wIdBox.ClearTextOnFocus = false
+wIdBox.Position = UDim2.new(0, 108, 0, 30)
+wIdBox.Size = UDim2.new(0, 148, 0, 26)
+wIdBox.BackgroundColor3 = Color3.fromRGB(22, 26, 44)
+wIdBox.TextColor3 = THEME.text
+wIdBox.PlaceholderColor3 = THEME.sub
+wIdBox.Font = Enum.Font.Gotham
+wIdBox.TextSize = 11
+wIdBox.Parent = webAnimCard
+round(wIdBox, 6)
 
-local emoteListScroll = Instance.new("ScrollingFrame")
-emoteListScroll.Position = UDim2.new(0, 10, 0, 60)
-emoteListScroll.Size = UDim2.new(1, -20, 0, 134)
-emoteListScroll.BackgroundColor3 = Color3.fromRGB(16, 19, 34)
-emoteListScroll.BackgroundTransparency = 0.35
-emoteListScroll.BorderSizePixel = 0
-emoteListScroll.ScrollBarThickness = 3
-emoteListScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-emoteListScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-emoteListScroll.Parent = emoteCard
-round(emoteListScroll, 6)
+local wAddBtn = Instance.new("TextButton")
+wAddBtn.Text = "Add"
+wAddBtn.Position = UDim2.new(0, 262, 0, 30)
+wAddBtn.Size = UDim2.new(0, 52, 0, 26)
+wAddBtn.BackgroundColor3 = THEME.blue
+wAddBtn.TextColor3 = Color3.new(1, 1, 1)
+wAddBtn.Font = Enum.Font.GothamBold
+wAddBtn.TextSize = 11
+wAddBtn.Parent = webAnimCard
+round(wAddBtn, 6)
 
-local emoteListLayout = Instance.new("UIListLayout")
-emoteListLayout.Padding = UDim.new(0, 4)
-emoteListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-emoteListLayout.Parent = emoteListScroll
+local wListScroll = Instance.new("ScrollingFrame")
+wListScroll.Position = UDim2.new(0, 10, 0, 62)
+wListScroll.Size = UDim2.new(1, -20, 0, 134)
+wListScroll.BackgroundColor3 = Color3.fromRGB(16, 19, 34)
+wListScroll.BackgroundTransparency = 0.35
+wListScroll.BorderSizePixel = 0
+wListScroll.ScrollBarThickness = 3
+wListScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+wListScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+wListScroll.Parent = webAnimCard
+round(wListScroll, 6)
 
-local emoteListPad = Instance.new("UIPadding")
-emoteListPad.PaddingTop = UDim.new(0, 4)
-emoteListPad.PaddingBottom = UDim.new(0, 4)
-emoteListPad.PaddingLeft = UDim.new(0, 4)
-emoteListPad.PaddingRight = UDim.new(0, 4)
-emoteListPad.Parent = emoteListScroll
+local wListLayout = Instance.new("UIListLayout")
+wListLayout.Padding = UDim.new(0, 4)
+wListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+wListLayout.Parent = wListScroll
 
-local saveStateLabel = makeLabel(emoteCard, {
-	Text = saveStatusText ~= "" and ("Save: " .. saveStatusText) or "Save: Auto (Global + Place)",
+local wListPad = Instance.new("UIPadding")
+wListPad.PaddingTop = UDim.new(0, 4)
+wListPad.PaddingBottom = UDim.new(0, 4)
+wListPad.PaddingLeft = UDim.new(0, 4)
+wListPad.PaddingRight = UDim.new(0, 4)
+wListPad.Parent = wListScroll
+
+makeLabel(webAnimCard, {
+	Text = "Tap item to set next | Del removes (min 1)",
 	TextSize = 10,
 	TextColor3 = THEME.sub,
-	Position = UDim2.new(0, 10, 0, 198),
+	Position = UDim2.new(0, 10, 0, 200),
 	Size = UDim2.new(1, -20, 0, 18),
 })
 
-refreshEmoteListUI = function()
-	emoteHeader.Text = "Climb Emote List (Cycle key: " .. (keybinds.cycle_emote or "M") .. ")"
-	if saveStatusText ~= "" then
-		saveStateLabel.Text = "Save: " .. saveStatusText
+refreshWebAnimUI = function()
+	local bank = animBanks[selectedAnimKey]
+	if not bank then return end
+	local list = bank.list
+	local curIdx = clampIdx(bank.getIdx(), list)
+	bank.setIdx(curIdx)
+
+	webAnimHeader.Text = string.format("%s Anims (%d in list)", selectedAnimKey, #list)
+	for kName, btn in pairs(keySwitchBtns) do
+		btn.BackgroundColor3 = (kName == selectedAnimKey) and THEME.blue or THEME.dark
 	end
 
-	for _, ch in ipairs(emoteListScroll:GetChildren()) do
+	for _, ch in ipairs(wListScroll:GetChildren()) do
 		if ch:IsA("Frame") then ch:Destroy() end
 	end
 
-	for i, item in ipairs(climbEmotes) do
-		local isActive = (i == activeEmoteIndex)
+	for i, item in ipairs(list) do
+		local isCur = (i == curIdx)
 		local row = Instance.new("Frame")
 		row.LayoutOrder = i
 		row.Size = UDim2.new(1, -6, 0, 28)
-		row.BackgroundColor3 = isActive and THEME.blue or Color3.fromRGB(28, 32, 54)
-		row.BackgroundTransparency = isActive and 0.25 or 0.35
+		row.BackgroundColor3 = isCur and THEME.blue or Color3.fromRGB(28, 32, 54)
+		row.BackgroundTransparency = isCur and 0.25 or 0.35
 		row.BorderSizePixel = 0
-		row.Parent = emoteListScroll
+		row.Parent = wListScroll
 		round(row, 6)
 
 		local pickBtn = Instance.new("TextButton")
 		pickBtn.Size = UDim2.new(1, -44, 1, 0)
 		pickBtn.BackgroundTransparency = 1
-		pickBtn.Text = string.format("%d. %s (%s)%s", i, item.label, item.id, isActive and " [ON]" or "")
+		pickBtn.Text = string.format("%d. %s (%s)%s", i, item.label, item.id, isCur and " [NEXT]" or "")
 		pickBtn.TextColor3 = THEME.text
 		pickBtn.TextXAlignment = Enum.TextXAlignment.Left
-		pickBtn.Font = isActive and Enum.Font.GothamBold or Enum.Font.Gotham
+		pickBtn.Font = isCur and Enum.Font.GothamBold or Enum.Font.Gotham
 		pickBtn.TextSize = 11
 		pickBtn.TextTruncate = Enum.TextTruncate.AtEnd
 		pickBtn.Parent = row
-		local pPad = Instance.new("UIPadding")
-		pPad.PaddingLeft = UDim.new(0, 8)
-		pPad.Parent = pickBtn
+		local pad = Instance.new("UIPadding")
+		pad.PaddingLeft = UDim.new(0, 8)
+		pad.Parent = pickBtn
 
 		conn(pickBtn.MouseButton1Click, function()
-			activeEmoteIndex = i
+			bank.setIdx(i)
 			saveConfig()
-			refreshEmoteListUI()
-			if isOnWall and forceClimbEmoteReload then
-				forceClimbEmoteReload()
-			end
+			refreshWebAnimUI()
 		end)
 
 		local delBtn = Instance.new("TextButton")
@@ -961,41 +979,46 @@ refreshEmoteListUI = function()
 		round(delBtn, 5)
 
 		conn(delBtn.MouseButton1Click, function()
-			if #climbEmotes <= 1 then return end
-			table.remove(climbEmotes, i)
-			if activeEmoteIndex > #climbEmotes then
-				activeEmoteIndex = #climbEmotes
-			elseif i < activeEmoteIndex then
-				activeEmoteIndex = activeEmoteIndex - 1
+			if #list <= 1 then return end
+			table.remove(list, i)
+			local nextIdx = bank.getIdx()
+			if nextIdx > #list then
+				nextIdx = #list
+			elseif i < nextIdx then
+				nextIdx = nextIdx - 1
 			end
+			bank.setIdx(clampIdx(nextIdx, list))
 			saveConfig()
-			refreshEmoteListUI()
-			if isOnWall and forceClimbEmoteReload then
-				forceClimbEmoteReload()
-			end
+			refreshWebAnimUI()
 		end)
 	end
 end
 
-conn(addEmoteBtn.MouseButton1Click, function()
-	local id = sanitizeAnimId(idBox.Text)
+conn(wAddBtn.MouseButton1Click, function()
+	local bank = animBanks[selectedAnimKey]
+	if not bank then return end
+	local id = sanitizeAnimId(wIdBox.Text)
 	if id == "" then return end
-	local label = nameBox.Text:match("^%s*(.-)%s*$")
+	local label = wNameBox.Text:match("^%s*(.-)%s*$")
 	if label == "" then
-		label = "emote_" .. tostring(#climbEmotes + 1)
+		label = string.format("%s_%d", string.lower(selectedAnimKey), #bank.list + 1)
 	end
-	table.insert(climbEmotes, { label = label, id = id })
-	activeEmoteIndex = #climbEmotes
-	nameBox.Text = ""
-	idBox.Text = ""
+	table.insert(bank.list, { label = label, id = id })
+	wNameBox.Text = ""
+	wIdBox.Text = ""
 	saveConfig()
-	refreshEmoteListUI()
-	if isOnWall and forceClimbEmoteReload then
-		forceClimbEmoteReload()
-	end
+	refreshWebAnimUI()
 end)
 
-refreshEmoteListUI()
+refreshWebAnimUI()
+
+makeFeatureToggle(pages.Abilities, 1, "sense", "Spider Sense", "Outlines nearby players")
+makeFeatureToggle(pages.Abilities, 2, "tricks", "Airtricks & Pose", "Flips + pose")
+makeFeatureToggle(pages.Abilities, 3, "idle", "Spidey Idle", "Custom idle stance")
+
+addInfo(pages.Abilities, 4, 76,
+	"Wall Climb uses your character's native climb animation automatically (R15/R6).\n" ..
+	"Config save: " .. (saveStatusText ~= "" and saveStatusText or "Auto (Global + Place)"))
 
 ----------------------------------------------------------------------
 -- Settings Tab (Keybinds)
@@ -1056,7 +1079,6 @@ refreshKeybindUI = function()
 		end
 	end
 	updateHintLabel()
-	if refreshEmoteListUI then refreshEmoteListUI() end
 end
 
 conn(resetBindBtn.MouseButton1Click, function()
@@ -1245,10 +1267,6 @@ conn(UserInputService.InputBegan, function(input)
 		setFeature("climb", not features.climb)
 	elseif k == getKeyCode("rotate") then
 		req.rotate = true
-	elseif k == getKeyCode("cycle_emote") then
-		if isOnWall then
-			req.cycleEmote = true
-		end
 	elseif k == getKeyCode("jump") then
 		setFeature("jump", not features.jump)
 	elseif k == getKeyCode("sense") then
@@ -1311,9 +1329,7 @@ end
 
 local function safeLerpUnit(a, b, t)
 	local v = a:Lerp(b, t)
-	if v.Magnitude < 0.05 then
-		return b
-	end
+	if v.Magnitude < 0.05 then return b end
 	return v.Unit
 end
 
@@ -1342,31 +1358,8 @@ local function cameraFlatForward()
 		local up = cam.CFrame.UpVector
 		f = Vector3.new(up.X, 0, up.Z)
 	end
-	if f.Magnitude < 0.01 then
-		return Vector3.new(0, 0, -1)
-	end
+	if f.Magnitude < 0.01 then return Vector3.new(0, 0, -1) end
 	return f.Unit
-end
-
-local function getMoveInput(hum)
-	if isTyping() then return 0, 0 end
-
-	local f = (UserInputService:IsKeyDown(Enum.KeyCode.W) and 1 or 0) - (UserInputService:IsKeyDown(Enum.KeyCode.S) and 1 or 0)
-	local r = (UserInputService:IsKeyDown(Enum.KeyCode.D) and 1 or 0) - (UserInputService:IsKeyDown(Enum.KeyCode.A) and 1 or 0)
-
-	if f == 0 and r == 0 then
-		local md = hum.MoveDirection
-		if md.Magnitude > 0.05 then
-			local look = projectOnPlane(getCamera().CFrame.LookVector, Vector3.new(0, 1, 0))
-			if look.Magnitude > 0.01 then
-				look = look.Unit
-				local right = look:Cross(Vector3.new(0, 1, 0))
-				f = md:Dot(look)
-				r = md:Dot(right)
-			end
-		end
-	end
-	return f, r
 end
 
 local function aimRay()
@@ -1443,7 +1436,6 @@ end
 
 local function newWebVisual(handAtt)
 	local w = { beams = {}, splat = nil }
-
 	local tip = makeNeonPart(Vector3.new(0.2, 0.2, 0.2), Color3.new(1, 1, 1), 1)
 	local tipAtt = Instance.new("Attachment")
 	tipAtt.Parent = tip
@@ -1463,7 +1455,6 @@ local function newWebVisual(handAtt)
 	impact.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.5), NumberSequenceKeypoint.new(1, 0) })
 	impact.Parent = tipAtt
 	w.impact = impact
-
 	return w
 end
 
@@ -1515,33 +1506,24 @@ local function makeSplat(point, normal)
 			end
 		end
 	end
-
 	return list
 end
 
 local function destroyWebVisual(w, fade)
 	if not w then return end
-	for _, b in ipairs(w.beams) do
-		pcall(function() b:Destroy() end)
-	end
+	for _, b in ipairs(w.beams) do pcall(function() b:Destroy() end) end
 	pcall(function() w.tip:Destroy() end)
 	if w.splat then
 		local list = w.splat
 		if fade then
 			for _, p in ipairs(list) do
-				pcall(function()
-					TweenService:Create(p, TweenInfo.new(1.1), { Transparency = 1 }):Play()
-				end)
+				pcall(function() TweenService:Create(p, TweenInfo.new(1.1), { Transparency = 1 }):Play() end)
 			end
 			task.delay(1.25, function()
-				for _, p in ipairs(list) do
-					pcall(function() p:Destroy() end)
-				end
+				for _, p in ipairs(list) do pcall(function() p:Destroy() end) end
 			end)
 		else
-			for _, p in ipairs(list) do
-				pcall(function() p:Destroy() end)
-			end
+			for _, p in ipairs(list) do pcall(function() p:Destroy() end) end
 		end
 	end
 end
@@ -1563,9 +1545,7 @@ clearSense = function()
 end
 
 clearIndicator = function()
-	if indicator.part then
-		pcall(function() indicator.part:Destroy() end)
-	end
+	if indicator.part then pcall(function() indicator.part:Destroy() end) end
 	indicator.part = nil
 	indicator.label = nil
 end
@@ -1600,7 +1580,6 @@ end
 local function updateSense(now)
 	local myChar = player.Character
 	local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
-
 	if not features.sense or not myRoot then
 		if next(senseHighlights) then clearSense() end
 		senseOverlay.Visible = false
@@ -1631,10 +1610,7 @@ local function updateSense(now)
 					end
 				else
 					local hl = senseHighlights[p]
-					if hl then
-						pcall(function() hl:Destroy() end)
-						senseHighlights[p] = nil
-					end
+					if hl then pcall(function() hl:Destroy() end) senseHighlights[p] = nil end
 				end
 			end
 		end
@@ -1727,16 +1703,13 @@ conn(RunService.RenderStepped, function(dt)
 		updateSense(now)
 		updateIndicator()
 	end)
-	if not ok then
-		warn("[SpidermanGui] global error: " .. tostring(err))
-	end
+	if not ok then warn("[SpidermanGui] global error: " .. tostring(err)) end
 end)
 
 ----------------------------------------------------------------------
 -- Pose library
 ----------------------------------------------------------------------
 local POSE = {}
-
 POSE.swing = function(t)
 	local sway = math.sin(t * 5) * 0.05
 	return {
@@ -1747,14 +1720,12 @@ POSE.swing = function(t)
 		WAIST = A(R(-10) + sway, 0, 0), NECK = A(R(14), 0, 0),
 	}
 end
-
 POSE.zip = {
 	RS = A(R(170), 0, R(-6)), LS = A(R(170), 0, R(6)),
 	RH = A(R(-12), 0, 0), LH = A(R(-12), 0, 0),
 	RK = A(R(-25), 0, 0), LK = A(R(-25), 0, 0),
 	WAIST = A(R(-8), 0, 0), NECK = A(R(18), 0, 0),
 }
-
 POSE.sling = {
 	RS = A(R(100), 0, R(-8)), LS = A(R(100), 0, R(8)),
 	RE = A(R(20), 0, 0), LE = A(R(20), 0, 0),
@@ -1762,7 +1733,6 @@ POSE.sling = {
 	RK = A(R(-60), 0, 0), LK = A(R(-50), 0, 0),
 	WAIST = A(R(-20), 0, 0), NECK = A(R(20), 0, 0),
 }
-
 POSE.tuck = {
 	RS = A(R(70), 0, R(-25)), LS = A(R(70), 0, R(25)),
 	RE = A(R(55), 0, 0), LE = A(R(55), 0, 0),
@@ -1770,7 +1740,6 @@ POSE.tuck = {
 	RK = A(R(-110), 0, 0), LK = A(R(-110), 0, 0),
 	WAIST = A(R(-25), 0, 0),
 }
-
 POSE.hang = function(t)
 	local s = math.sin(t * 1.8) * 0.06
 	return {
@@ -1780,11 +1749,7 @@ POSE.hang = function(t)
 		NECK = A(R(10), 0, 0),
 	}
 end
-
-POSE.sprint = {
-	WAIST = A(R(-16), 0, 0), NECK = A(R(12), 0, 0),
-}
-
+POSE.sprint = { WAIST = A(R(-16), 0, 0), NECK = A(R(12), 0, 0) }
 POSE.crouch = function(t)
 	local b = math.sin(t * 2) * 0.02
 	return {
@@ -1796,7 +1761,6 @@ POSE.crouch = function(t)
 		drop = 0.9,
 	}
 end
-
 POSE.idle = function(t)
 	local b = math.sin(t * 2.2)
 	return {
@@ -1808,7 +1772,6 @@ POSE.idle = function(t)
 		drop = 0.08,
 	}
 end
-
 POSE.invert = function(t)
 	local s = math.sin(t * 1.6) * 3
 	return {
@@ -1821,7 +1784,6 @@ POSE.invert = function(t)
 end
 
 local POSE_R6 = {}
-
 local function r6Pose(lean, p)
 	local L = R(lean)
 	return {
@@ -1832,32 +1794,26 @@ local function r6Pose(lean, p)
 		drop = p.drop,
 	}
 end
-
 POSE_R6.idle = function(t)
 	local b = math.sin(t * 2.2)
 	return r6Pose(4 + b, { rs = { 8 + 2 * b, 10 }, ls = { 8 + 2 * b, -10 }, rh = { 0, 5 }, lh = { 0, -5 } })
 end
-
 POSE_R6.crouch = function(t)
 	local b = math.sin(t * 2)
 	return r6Pose(18 + b, { rs = { 40, 8 }, ls = { -30, -50 }, rh = { 68, 6 }, lh = { 0, -80 }, neck = 4, drop = 0.75 })
 end
-
 POSE_R6.swing = function(t)
 	local sway = math.sin(t * 5) * 3
 	return r6Pose(8 + sway, { rs = { 170, 8 }, ls = { -35, -30 }, rh = { -25, 4 }, lh = { 20, -4 }, neck = 8 })
 end
-
 POSE_R6.zip = r6Pose(8, { rs = { 172, 4 }, ls = { 172, -4 }, rh = { -15, 2 }, lh = { -15, -2 }, neck = 15 })
 POSE_R6.sling = r6Pose(15, { rs = { 105, 4 }, ls = { 105, -4 }, rh = { -35, 4 }, lh = { -15, -4 }, neck = 12 })
 POSE_R6.tuck = r6Pose(20, { rs = { 75, 15 }, ls = { 75, -15 }, rh = { 80, 5 }, lh = { 80, -5 } })
 POSE_R6.sprint = r6Pose(14, { rs = { 0, 0 }, ls = { 0, 0 }, rh = { 0, 0 }, lh = { 0, 0 } })
-
 POSE_R6.hang = function(t)
 	local s = math.sin(t * 1.8) * 4
 	return r6Pose(0, { rs = { 180, 4 }, ls = { -10 + s, -18 }, rh = { 8 + s, 3 }, lh = { -8 - s, -3 }, neck = 8 })
 end
-
 POSE_R6.invert = function(t)
 	local s = math.sin(t * 1.6) * 3
 	return r6Pose(0, { rs = { 40 + s, -25 }, ls = { 40 - s, 25 }, rh = { 35, 55 }, lh = { 0, 0 }, neck = -8 })
@@ -1899,39 +1855,64 @@ local function setupCharacter(char)
 	local alive = true
 	local rigType = (hum.RigType == Enum.HumanoidRigType.R6) and "R6" or "R15"
 
-	-- Animation tracks
 	local qAnimTrack = nil
 	local yAnimTrack = nil
-	local climbEmoteTrack = nil
-	local loadedClimbEmoteId = nil
+	local climbTrack = nil
+	local lastClimbAnimId = nil
 
 	local invertAnimTrack = nil
 	local invertFrozen = false
 	local invertFreezeToken = 0
 
+	local lastQSlot = 0
+	local lastYSlot = 0
+	local lastPSlot = 0
+
+	-- Wall Climb v2 forces
+	local bodyVel = nil
+	local bodyGyro = nil
+
 	local function stopTrack(trackRef)
 		if trackRef then
-			pcall(function() trackRef:Stop(0.08) end)
+			pcall(function() trackRef:Stop(0.12) end)
 			pcall(function() trackRef:Destroy() end)
 		end
 	end
 
-	local function stopQWebAnim()
-		stopTrack(qAnimTrack)
-		qAnimTrack = nil
+	local function stopQWebAnim() stopTrack(qAnimTrack); qAnimTrack = nil end
+	local function stopYWebAnim() stopTrack(yAnimTrack); yAnimTrack = nil end
+	local function stopClimbAnim()
+		if climbTrack and climbTrack.IsPlaying then
+			pcall(function() climbTrack:Stop(0.15) end)
+		end
 	end
-
-	local function stopYWebAnim()
-		stopTrack(yAnimTrack)
-		yAnimTrack = nil
+	local function clearClimbForces()
+		if bodyVel then pcall(function() bodyVel:Destroy() end); bodyVel = nil end
+		if bodyGyro then pcall(function() bodyGyro:Destroy() end); bodyGyro = nil end
+		stopClimbAnim()
 	end
-
-	local function stopClimbEmote()
-		stopTrack(climbEmoteTrack)
-		climbEmoteTrack = nil
-		loadedClimbEmoteId = nil
+	local function ensureClimbForces(hrp)
+		if not bodyVel or bodyVel.Parent ~= hrp then
+			if bodyVel then pcall(function() bodyVel:Destroy() end) end
+			local bv = Instance.new("BodyVelocity")
+			bv.Name = "SpiderClimbVel"
+			bv.MaxForce = Vector3.new(9e4, 9e4, 9e4)
+			bv.P = 4500
+			bv.Velocity = Vector3.zero
+			bv.Parent = hrp
+			bodyVel = bv
+		end
+		if not bodyGyro or bodyGyro.Parent ~= hrp then
+			if bodyGyro then pcall(function() bodyGyro:Destroy() end) end
+			local bg = Instance.new("BodyGyro")
+			bg.Name = "SpiderClimbGyro"
+			bg.MaxTorque = Vector3.new(4e4, 6e4, 4e4)
+			bg.P = 3200
+			bg.D = 350
+			bg.Parent = hrp
+			bodyGyro = bg
+		end
 	end
-
 	local function stopInvertAnim()
 		invertFreezeToken = invertFreezeToken + 1
 		invertFrozen = false
@@ -1952,9 +1933,7 @@ local function setupCharacter(char)
 		local anim = Instance.new("Animation")
 		anim.AnimationId = "rbxassetid://" .. cleanId
 
-		local ok, track = pcall(function()
-			return animator:LoadAnimation(anim)
-		end)
+		local ok, track = pcall(function() return animator:LoadAnimation(anim) end)
 		anim:Destroy()
 
 		if ok and track then
@@ -1966,12 +1945,45 @@ local function setupCharacter(char)
 		return nil
 	end
 
+	local function takeNextAnim(bankKey, fallbackList)
+		local bank = animBanks[bankKey]
+		local list = (bank and #bank.list > 0) and bank.list or fallbackList
+		local idx = clampIdx(bank and bank.getIdx() or 1, list)
+		local entry = list[idx]
+		local nextIdx = (idx % #list) + 1
+		if bank then
+			bank.setIdx(nextIdx)
+			saveConfig()
+			if selectedAnimKey == bankKey and refreshWebAnimUI then
+				refreshWebAnimUI()
+			end
+		end
+		return idx, entry and entry.id or ""
+	end
+
+	local function playNextQWebAnim()
+		local slot, animId = takeNextAnim("Q", DEFAULT_Q_ANIMS)
+		lastQSlot = slot
+		stopQWebAnim()
+		qAnimTrack = loadAndPlayAnim(animId, Enum.AnimationPriority.Action, false)
+	end
+
+	local function playNextYWebAnim()
+		local slot, animId = takeNextAnim("Y", DEFAULT_Y_ANIMS)
+		lastYSlot = slot
+		stopYWebAnim()
+		yAnimTrack = loadAndPlayAnim(animId, Enum.AnimationPriority.Action, false)
+	end
+
 	local function startInvertFreezeAnim()
 		stopInvertAnim()
 		invertFreezeToken = invertFreezeToken + 1
 		local myToken = invertFreezeToken
 
-		local track = loadAndPlayAnim(INVERT_ANIM_ID, Enum.AnimationPriority.Action4, false)
+		local slot, animId = takeNextAnim("P", DEFAULT_P_ANIMS)
+		lastPSlot = slot
+
+		local track = loadAndPlayAnim(animId, Enum.AnimationPriority.Action4, false)
 		if not track then return end
 		invertAnimTrack = track
 		pcall(function() track:AdjustSpeed(1) end)
@@ -1988,8 +2000,7 @@ local function setupCharacter(char)
 			if myToken ~= invertFreezeToken or not alive then return end
 
 			local targetPos = (length > 0.05) and (length * INVERT_FREEZE_RATIO) or 0.4
-			local waitBudget = math.clamp(targetPos, 0.05, 0.85)
-			task.wait(waitBudget)
+			task.wait(math.clamp(targetPos, 0.05, 0.85))
 			if myToken ~= invertFreezeToken or not alive then return end
 
 			pcall(function()
@@ -2002,47 +2013,35 @@ local function setupCharacter(char)
 		end)
 	end
 
-	local function playNextQWebAnim()
-		if #Q_WEB_ANIM_IDS == 0 then return end
-		qWebAnimToggle = (qWebAnimToggle % #Q_WEB_ANIM_IDS) + 1
-		local animId = tostring(Q_WEB_ANIM_IDS[qWebAnimToggle])
-		stopQWebAnim()
-		qAnimTrack = loadAndPlayAnim(animId, Enum.AnimationPriority.Action, false)
-	end
+	-- Native character climb animation (R15/R6)
+	local function getClimbTrack()
+		local animate = char:FindFirstChild("Animate")
+		local climbAnim = animate and animate:FindFirstChild("climb") and animate.climb:FindFirstChildOfClass("Animation")
+		local animId = (climbAnim and climbAnim.AnimationId ~= "") and climbAnim.AnimationId or "rbxassetid://507765644"
 
-	local function playYWebAnim()
-		stopYWebAnim()
-		yAnimTrack = loadAndPlayAnim(tostring(Y_WEB_ANIM_ID), Enum.AnimationPriority.Action, false)
-	end
-
-	local function getActiveClimbEmote()
-		if #climbEmotes == 0 then
-			return DEFAULT_CLIMB_EMOTES[1]
+		if climbTrack and lastClimbAnimId == animId then
+			return climbTrack
 		end
-		activeEmoteIndex = math.clamp(activeEmoteIndex, 1, #climbEmotes)
-		return climbEmotes[activeEmoteIndex]
-	end
 
-	local function syncClimbEmote(shouldPlay, forceReload)
-		if shouldPlay then
-			local entry = getActiveClimbEmote()
-			local targetId = entry and entry.id or ""
-			if forceReload or (loadedClimbEmoteId ~= targetId) or (not climbEmoteTrack) or (not climbEmoteTrack.IsPlaying) then
-				stopClimbEmote()
-				climbEmoteTrack = loadAndPlayAnim(targetId, Enum.AnimationPriority.Action, true)
-				loadedClimbEmoteId = targetId
-			end
-		else
-			if climbEmoteTrack or loadedClimbEmoteId then
-				stopClimbEmote()
-			end
+		stopTrack(climbTrack)
+		local animator = hum:FindFirstChildOfClass("Animator")
+		if not animator then
+			animator = Instance.new("Animator")
+			animator.Parent = hum
 		end
-	end
 
-	forceClimbEmoteReload = function()
-		if isOnWall and alive then
-			syncClimbEmote(true, true)
+		local anim = Instance.new("Animation")
+		anim.AnimationId = animId
+		local ok, track = pcall(function() return animator:LoadAnimation(anim) end)
+		anim:Destroy()
+		if ok and track then
+			track.Priority = Enum.AnimationPriority.Movement
+			track.Looped = true
+			climbTrack = track
+			lastClimbAnimId = animId
+			return track
 		end
+		return nil
 	end
 
 	local boosts = {
@@ -2070,7 +2069,6 @@ local function setupCharacter(char)
 
 	local function applyPose(target, dt)
 		if isOnWall and not target then return end
-
 		local a = math.clamp(dt * POSE_SPEED, 0, 1)
 		local goalDrop = (target and target.drop) or 0
 		rootOffset = rootOffset:Lerp(Vector3.new(0, -goalDrop, 0), a)
@@ -2172,15 +2170,6 @@ local function setupCharacter(char)
 	attachment.Name = "SpideyAttachment"
 	attachment.Parent = root
 
-	local vectorForce = Instance.new("VectorForce")
-	vectorForce.Name = "SpideyForce"
-	vectorForce.Attachment0 = attachment
-	vectorForce.RelativeTo = Enum.ActuatorRelativeTo.World
-	vectorForce.ApplyAtCenterOfMass = true
-	vectorForce.Force = Vector3.new(0, 0, 0)
-	vectorForce.Enabled = false
-	vectorForce.Parent = root
-
 	local alignOri = Instance.new("AlignOrientation")
 	alignOri.Name = "SpideyAlign"
 	alignOri.Attachment0 = attachment
@@ -2190,16 +2179,12 @@ local function setupCharacter(char)
 	alignOri.Enabled = false
 	alignOri.Parent = root
 
-	local wallAnchorPos = nil
-
 	local function snapUpright()
 		local look = root.CFrame.LookVector
 		local flat = Vector3.new(look.X, 0, look.Z)
-		if flat.Magnitude < 0.1 then
-			flat = cameraFlatForward()
-		end
+		if flat.Magnitude < 0.1 then flat = cameraFlatForward() end
 		root.CFrame = CFrame.lookAt(root.Position, root.Position + flat.Unit)
-		root.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+		root.AssemblyAngularVelocity = Vector3.zero
 	end
 
 	local function groundDistance()
@@ -2210,11 +2195,8 @@ local function setupCharacter(char)
 	local function release(snap)
 		local wasOnWall = isOnWall
 		isOnWall = false
-		wallAnchorPos = nil
 		climbRot = 0
-		stopClimbEmote()
-		vectorForce.Enabled = false
-		alignOri.Enabled = false
+		clearClimbForces()
 		if hum.Parent then
 			hum.PlatformStand = false
 			hum.AutoRotate = true
@@ -2236,13 +2218,9 @@ local function setupCharacter(char)
 	end
 
 	local function endWeb(boost)
-		if W.visual then
-			destroyWebVisual(W.visual, true)
-			W.visual = nil
-		end
+		if W.visual then destroyWebVisual(W.visual, true); W.visual = nil end
 		if boost and W.mode == "swing" and W.alpha >= 1 and root.Parent then
-			local v = root.AssemblyLinearVelocity
-			root.AssemblyLinearVelocity = v + Vector3.new(0, WEB_RELEASE_BOOST, 0)
+			root.AssemblyLinearVelocity = root.AssemblyLinearVelocity + Vector3.new(0, WEB_RELEASE_BOOST, 0)
 		end
 		if W.mode == "swing" or W.mode == "zip" then
 			stopQWebAnim()
@@ -2251,36 +2229,24 @@ local function setupCharacter(char)
 		elseif W.mode == "invert" then
 			stopInvertAnim()
 		end
-		W.mode = "none"
-		W.anchor = nil
-		W.normal = nil
-		W.alpha = 0
-		W.splatDone = false
-		W.slingDir = nil
+		W.mode = "none"; W.anchor = nil; W.normal = nil; W.alpha = 0; W.splatDone = false; W.slingDir = nil
 	end
 
 	local function startWeb(mode, anchor, normal, hitSurface)
 		endWeb(false)
-		W.mode = mode
-		W.anchor = anchor
-		W.normal = normal
-		W.hitSurface = hitSurface
-		W.alpha = 0
-		W.t0 = os.clock()
-		W.splatDone = false
-		W.slingDir = nil
+		W.mode = mode; W.anchor = anchor; W.normal = normal; W.hitSurface = hitSurface
+		W.alpha = 0; W.t0 = os.clock(); W.splatDone = false; W.slingDir = nil
 
 		if mode == "swing" or mode == "zip" then
 			playNextQWebAnim()
 		elseif mode == "sling" then
-			playYWebAnim()
+			playNextYWebAnim()
 		elseif mode == "invert" then
 			startInvertFreezeAnim()
 		end
 
 		local dist = (anchor - root.Position).Magnitude
 		W.length = (mode == "swing") and math.max(SWING_MIN_LEN, dist) or math.max(6, dist)
-
 		W.visual = newWebVisual((mode == "invert") and feetAtt or handAtt)
 		W.visual.tip.Position = getHandPos()
 		burst:Emit(10)
@@ -2295,9 +2261,7 @@ local function setupCharacter(char)
 		local o, d = aimRay()
 		webRayParams.FilterDescendantsInstances = { char, webFolder }
 		local res = workspace:Raycast(o, d * maxDist, webRayParams)
-		if res and isSolidSurface(res) then
-			return res.Position, res.Normal, true
-		end
+		if res and isSolidSurface(res) then return res.Position, res.Normal, true end
 		return root.Position + d * 80, nil, false
 	end
 
@@ -2315,12 +2279,9 @@ local function setupCharacter(char)
 			local res = workspace:Raycast(pos + Vector3.new(0, 2, 0), dir * (ahead * 2.2), webRayParams)
 			if res and isSolidSurface(res) then
 				local d = (res.Position - pos).Magnitude
-				if res.Position.Y > pos.Y + 8 and d > 22 then
-					return res.Position, res.Normal, true
-				end
+				if res.Position.Y > pos.Y + 8 and d > 22 then return res.Position, res.Normal, true end
 			end
 		end
-
 		local rad = math.rad(45)
 		local dir = fwd * math.cos(rad) + Vector3.new(0, math.sin(rad), 0)
 		return pos + dir * (ahead * 1.15), nil, false
@@ -2345,33 +2306,23 @@ local function setupCharacter(char)
 		else
 			startWeb("invert", root.Position + Vector3.new(0, 18, 0), nil, false)
 		end
-		if height < 7 then
-			W.length = math.max(5, W.length - (7 - height))
-		end
+		if height < 7 then W.length = math.max(5, W.length - (7 - height)) end
 	end
 
 	local function webStep(dt, now)
 		if not features.web then
-			swingHeld = false
-			req.zip = false
-			req.sling = false
-			req.hang = false
-			req.invert = false
+			swingHeld = false; req.zip = false; req.sling = false; req.hang = false; req.invert = false
 			if W.mode ~= "none" then endWeb(false) end
 			return
 		end
 
-		if qDown and not swingHeld and (now - qDownTime) >= TAP_TIME then
-			swingHeld = true
-		end
+		if qDown and not swingHeld and (now - qDownTime) >= TAP_TIME then swingHeld = true end
 
 		if req.zip then
 			req.zip = false
 			if W.mode == "none" or W.mode == "hang" or W.mode == "invert" then
 				local p, n, s = aimPoint(WEB_RANGE)
-				if (p - root.Position).Magnitude > 8 then
-					startWeb("zip", p, n, s)
-				end
+				if (p - root.Position).Magnitude > 8 then startWeb("zip", p, n, s) end
 			end
 		end
 
@@ -2386,20 +2337,12 @@ local function setupCharacter(char)
 
 		if req.hang then
 			req.hang = false
-			if W.mode == "hang" then
-				endWeb(false)
-			elseif W.mode == "none" then
-				startHang()
-			end
+			if W.mode == "hang" then endWeb(false) elseif W.mode == "none" then startHang() end
 		end
 
 		if req.invert then
 			req.invert = false
-			if W.mode == "invert" then
-				endWeb(false)
-			else
-				startInvert()
-			end
+			if W.mode == "invert" then endWeb(false) else startInvert() end
 		end
 
 		if swingHeld and (W.mode == "none" or W.mode == "hang" or W.mode == "invert") and now >= W.nextShot then
@@ -2412,15 +2355,11 @@ local function setupCharacter(char)
 		local handPos = getHandPos()
 		local reachTime = (W.mode == "zip") and 0.07 or REACH_TIME
 		W.alpha = math.min(1, W.alpha + dt / reachTime)
-		if W.visual and W.visual.tip.Parent then
-			W.visual.tip.Position = handPos:Lerp(W.anchor, W.alpha)
-		end
+		if W.visual and W.visual.tip.Parent then W.visual.tip.Position = handPos:Lerp(W.anchor, W.alpha) end
 		if W.alpha >= 1 and not W.splatDone then
 			W.splatDone = true
 			if W.visual then
-				if W.hitSurface and W.normal then
-					W.visual.splat = makeSplat(W.anchor, W.normal)
-				end
+				if W.hitSurface and W.normal then W.visual.splat = makeSplat(W.anchor, W.normal) end
 				W.visual.impact:Emit(10)
 			end
 		end
@@ -2429,28 +2368,21 @@ local function setupCharacter(char)
 		local pos = root.Position
 		local to = W.anchor - pos
 		local dist = to.Magnitude
-		if dist < 2 then
-			endWeb(W.mode == "swing")
-			return
-		end
+		if dist < 2 then endWeb(W.mode == "swing"); return end
 		local n = to / dist
 		local v = root.AssemblyLinearVelocity
 
 		if W.mode == "zip" then
 			root.AssemblyLinearVelocity = n * ZIP_SPEED
 			if dist < 8 or (now - W.t0) > 1.4 then
-				local pop = W.hitSurface and 30 or 8
-				root.AssemblyLinearVelocity = n * 30 + Vector3.new(0, pop, 0)
+				root.AssemblyLinearVelocity = n * 30 + Vector3.new(0, W.hitSurface and 30 or 8, 0)
 				endWeb(false)
 			end
 			return
 		end
 
 		if W.mode == "sling" then
-			if not W.slingDir then
-				W.slingDir = n
-				W.slingT0 = now
-			end
+			if not W.slingDir then W.slingDir = n; W.slingT0 = now end
 			local p = (now - W.slingT0) / 0.55
 			if p >= 1 or dist < 4 then
 				root.AssemblyLinearVelocity = W.slingDir * (SLING_SPEED * 0.6) + Vector3.new(0, 6, 0)
@@ -2473,43 +2405,31 @@ local function setupCharacter(char)
 			return
 		end
 
-		if W.mode == "swing" then
-			W.length = math.max(SWING_MIN_LEN * 0.7, math.min(W.length, dist))
-		end
-
+		if W.mode == "swing" then W.length = math.max(SWING_MIN_LEN * 0.7, math.min(W.length, dist)) end
 		if dist > W.length then
 			local outward = -v:Dot(n)
-			if outward > 0 then
-				v = v + n * outward
-			end
+			if outward > 0 then v = v + n * outward end
 			v = v + n * math.clamp((dist - W.length) * 0.6, 0, 25)
 		end
 
 		if W.mode == "swing" then
 			local fwd = cameraFlatForward()
 			v = v + fwd * (SWING_ACCEL * dt)
-			if groundDistance() < 6 then
-				v = Vector3.new(v.X, math.max(v.Y, 14), v.Z)
-			end
-			if v.Magnitude > SWING_MAX_SPEED then
-				v = v.Unit * SWING_MAX_SPEED
-			end
+			if groundDistance() < 6 then v = Vector3.new(v.X, math.max(v.Y, 14), v.Z) end
+			if v.Magnitude > SWING_MAX_SPEED then v = v.Unit * SWING_MAX_SPEED end
 			root.AssemblyLinearVelocity = v
-
 			local toFlat = Vector3.new(to.X, 0, to.Z)
 			local behind = -(toFlat:Dot(fwd))
 			if not swingHeld then
 				endWeb(true)
 			elseif behind > dist * SWING_RELEASE_BEHIND or (now - W.t0) > SWING_MAX_TIME then
-				endWeb(true)
-				W.nextShot = now + SWING_RESHOOT_DELAY
+				endWeb(true); W.nextShot = now + SWING_RESHOOT_DELAY
 			end
 		else
 			v = v * math.max(0, 1 - 1.6 * dt)
 			root.AssemblyLinearVelocity = v
 			if not isTyping() and UserInputService:IsKeyDown(Enum.KeyCode.Space) then
-				endWeb(false)
-				root.AssemblyLinearVelocity = v + Vector3.new(0, 35, 0)
+				endWeb(false); root.AssemblyLinearVelocity = v + Vector3.new(0, 35, 0)
 			end
 		end
 	end
@@ -2525,178 +2445,183 @@ local function setupCharacter(char)
 		local look = root.CFrame.LookVector
 		local flat = Vector3.new(look.X, 0, look.Z)
 		if flat.Magnitude < 0.1 then flat = cameraFlatForward() end
-		trick = {
-			def = def,
-			t0 = os.clock(),
-			base = CFrame.lookAt(Vector3.new(0, 0, 0), flat.Unit),
-		}
+		trick = { def = def, t0 = os.clock(), base = CFrame.lookAt(Vector3.new(0, 0, 0), flat.Unit) }
 	end
 
 	local function trickStep(now)
 		if not trick then return end
 		local t = now - trick.t0
-		if t >= trick.def.dur then
-			trick = nil
-			snapUpright()
-			return
-		end
+		if t >= trick.def.dur then trick = nil; snapUpright(); return end
 		local p = math.clamp(t / trick.def.dur, 0, 1)
 		local e = p * 0.6 + (p * p * (3 - 2 * p)) * 0.4
 		root.CFrame = CFrame.new(root.Position) * trick.base * trick.def.f(e)
-		root.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+		root.AssemblyAngularVelocity = Vector3.zero
 	end
 
 	local function enterAir()
 		if airMode then return end
 		airMode = true
 		if isOnWall then release(false) end
-		hum.PlatformStand = true
-		hum.AutoRotate = false
+		hum.PlatformStand = true; hum.AutoRotate = false
 	end
 
 	local function leaveAir()
 		if not airMode then return end
-		airMode = false
-		alignOri.Enabled = false
-		hum.PlatformStand = false
-		hum.AutoRotate = true
+		airMode = false; alignOri.Enabled = false
+		hum.PlatformStand = false; hum.AutoRotate = true
 		snapUpright()
 	end
 
 	local function airControl()
-		if trick then
-			alignOri.Enabled = false
-			return
-		end
+		if trick then alignOri.Enabled = false; return end
 		local v = root.AssemblyLinearVelocity
 		local vflat = Vector3.new(v.X, 0, v.Z)
 		local face = (vflat.Magnitude > 6) and vflat or cameraFlatForward()
 		local up = Vector3.new(0, 1, 0)
-
 		if W.mode == "swing" and W.anchor then
 			local toA = W.anchor - root.Position
-			if toA.Magnitude > 1 then
-				up = (Vector3.new(0, 0.65, 0) + toA.Unit * 0.35).Unit
-			end
+			if toA.Magnitude > 1 then up = (Vector3.new(0, 0.65, 0) + toA.Unit * 0.35).Unit end
 		elseif W.mode == "zip" or W.mode == "sling" then
 			local dir = (v.Magnitude > 5) and v.Unit or Vector3.new(0, 1, 0)
 			up = (Vector3.new(0, 0.7, 0) + dir * 0.3).Unit
 		elseif W.mode == "hang" then
 			face = cameraFlatForward()
 		elseif W.mode == "invert" then
-			face = cameraFlatForward()
-			up = Vector3.new(0, -1, 0)
+			face = cameraFlatForward(); up = Vector3.new(0, -1, 0)
 		end
-
 		local cf = makeOrientation(face, up)
-		if cf then
-			alignOri.CFrame = cf
-			alignOri.Enabled = true
+		if cf then alignOri.CFrame = cf; alignOri.Enabled = true end
+	end
+
+	-- Wall Climb v2: multi-ray scan around torso & legs
+	local function findWall()
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = { char, webFolder }
+
+		local origins = {
+			root.Position,
+			root.Position - Vector3.new(0, 1.4, 0),
+			root.Position + Vector3.new(0, 1.2, 0),
+		}
+		local directions = {
+			root.CFrame.LookVector,
+			(root.CFrame * CFrame.Angles(0, math.rad(35), 0)).LookVector,
+			(root.CFrame * CFrame.Angles(0, math.rad(-35), 0)).LookVector,
+			root.CFrame.RightVector,
+			-root.CFrame.RightVector,
+		}
+
+		local bestResult = nil
+		local bestDist = RAY_DISTANCE
+		for _, origin in ipairs(origins) do
+			for _, dir in ipairs(directions) do
+				local result = workspace:Raycast(origin, dir * RAY_DISTANCE, params)
+				if result and isSolidSurface(result) then
+					local upDot = result.Normal:Dot(Vector3.yAxis)
+					if math.abs(upDot) < 0.72 and result.Distance < bestDist then
+						bestDist = result.Distance
+						bestResult = result
+					end
+				end
+			end
 		end
+		return bestResult
 	end
 
 	local function wallStep(dt)
 		local now = os.clock()
-
 		if not features.climb or now < jumpCooldownUntil then
 			if isOnWall then release(true) end
 			smoothedUp = safeLerpUnit(smoothedUp, Vector3.new(0, 1, 0), math.clamp(dt * 10, 0, 1))
 			return
 		end
 
-		local forwardHit = workspace:Raycast(root.Position, root.CFrame.LookVector * WALL_CHECK_FORWARD, rayParams)
-		local downHit = workspace:Raycast(root.Position, -root.CFrame.UpVector * WALL_CHECK_DOWN, rayParams)
-		local backNormalHit = isOnWall and workspace:Raycast(root.Position, -currentNormal * (WALL_CHECK_DOWN + 1.5), rayParams) or nil
-
-		local surface = nil
-		if isSolidSurface(forwardHit) and forwardHit.Normal.Y < 0.9 then
-			surface = forwardHit
-		elseif isSolidSurface(downHit) and downHit.Normal.Y < 0.9 then
-			local floorAhead = isOnWall and isSolidSurface(forwardHit) and forwardHit.Normal.Y >= 0.9
-			if not floorAhead then
-				surface = downHit
+		if not isTyping() and UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+			if isOnWall then
+				local n = currentNormal
+				release(true)
+				jumpCooldownUntil = now + JUMP_COOLDOWN
+				root.AssemblyLinearVelocity = (n * 35) + Vector3.new(0, 25, 0)
+			else
+				clearClimbForces()
 			end
-		elseif isSolidSurface(backNormalHit) and backNormalHit.Normal.Y < 0.92 then
-			surface = backNormalHit
+			return
 		end
 
-		if surface then
+		local wall = findWall()
+		if wall then
 			lastSurfaceTime = now
-			if not isOnWall then
-				wallAnchorPos = root.Position
-			end
 			isOnWall = true
-			currentNormal = surface.Normal
+			currentNormal = wall.Normal
 		elseif isOnWall and (now - lastSurfaceTime) > LOSE_SURFACE_GRACE then
 			release(true)
 			currentNormal = Vector3.new(0, 1, 0)
+			return
 		end
 
 		if not isOnWall then
+			clearClimbForces()
 			smoothedUp = safeLerpUnit(smoothedUp, Vector3.new(0, 1, 0), math.clamp(dt * 10, 0, 1))
 			return
 		end
 
+		ensureClimbForces(root)
+		alignOri.Enabled = false
 		hum.PlatformStand = false
-		hum.AutoRotate = true
+		hum.AutoRotate = false
 
-		local g = workspace.Gravity * root.AssemblyMass
-		vectorForce.Force = Vector3.new(0, g, 0)
-		vectorForce.Enabled = true
-
-		smoothedUp = safeLerpUnit(smoothedUp, currentNormal, math.clamp(dt * 16, 0, 1))
-
-		local legHeight = (rigType == "R6") and 2.1 or math.max(1.8, hum.HipHeight)
-		local hoverHeight = legHeight + root.Size.Y * 0.45
-		local hoverVel = Vector3.new(0, 0, 0)
-		local surfHit = workspace:Raycast(root.Position, -currentNormal * (hoverHeight + 3.5), rayParams)
-		if isSolidSurface(surfHit) then
-			currentNormal = surfHit.Normal
-			local err = hoverHeight - surfHit.Distance
-			hoverVel = currentNormal * math.clamp(err * 18, -32, 32)
-		end
-
-		local rawForward, rawRight = getMoveInput(hum)
-
-		local camCF = getCamera().CFrame
-		local wallForward = projectOnPlane(camCF.LookVector, smoothedUp)
-		if wallForward.Magnitude < 0.25 then
-			wallForward = projectOnPlane(camCF.UpVector, smoothedUp)
-		end
-		if wallForward.Magnitude < 0.01 then
-			wallForward = projectOnPlane(root.CFrame.LookVector, smoothedUp)
-		end
-		if wallForward.Magnitude < 0.01 then
-			return
-		end
-		wallForward = wallForward.Unit
-		if climbRot ~= 0 then
-			wallForward = CFrame.fromAxisAngle(smoothedUp, climbRot):VectorToWorldSpace(wallForward)
-		end
-		local wallRight = wallForward:Cross(smoothedUp).Unit
-
-		local wishDir = wallForward * rawForward + wallRight * rawRight
-		if wishDir.Magnitude > 0.01 then
-			wishDir = wishDir.Unit
-			wallAnchorPos = nil
-			local targetRight = wishDir:Cross(smoothedUp).Unit
-			alignOri.CFrame = CFrame.fromMatrix(Vector3.new(0, 0, 0), targetRight, smoothedUp, -wishDir)
-			alignOri.Enabled = true
-			root.AssemblyLinearVelocity = wishDir * hum.WalkSpeed + hoverVel
+		local normal = currentNormal
+		local wallRight = normal:Cross(Vector3.yAxis)
+		if wallRight.Magnitude < 0.01 then
+			wallRight = root.CFrame.RightVector
 		else
-			if not wallAnchorPos then
-				wallAnchorPos = root.Position
+			wallRight = wallRight.Unit
+		end
+		local wallUp = wallRight:Cross(normal).Unit
+		if climbRot ~= 0 then
+			local rotCF = CFrame.fromAxisAngle(normal, climbRot)
+			wallRight = rotCF:VectorToWorldSpace(wallRight).Unit
+			wallUp = rotCF:VectorToWorldSpace(wallUp).Unit
+		end
+		smoothedUp = safeLerpUnit(smoothedUp, wallUp, math.clamp(dt * 16, 0, 1))
+
+		local moveDir = isTyping() and Vector3.zero or hum.MoveDirection
+		local vel = -normal * (STICK_FORCE * 0.55)
+		local isMovingOnWall = false
+
+		if moveDir.Magnitude > 0.08 then
+			local intoWall = -moveDir:Dot(normal)
+			local sideways = moveDir:Dot(wallRight)
+			local verticalSpeed = 0
+			if intoWall > 0.15 then
+				verticalSpeed = CLIMB_SPEED
+			elseif intoWall < -0.25 then
+				verticalSpeed = -CLIMB_SPEED * 0.75
+			else
+				verticalSpeed = moveDir.Y * CLIMB_SPEED
 			end
-			local planeDelta = projectOnPlane(wallAnchorPos - root.Position, currentNormal)
-			local stickVel = planeDelta * math.clamp(dt * 120, 0, 12)
-			root.AssemblyLinearVelocity = stickVel + hoverVel
+			vel = (-normal * STICK_FORCE)
+				+ (wallRight * (sideways * CLIMB_SPEED * 0.8))
+				+ (wallUp * verticalSpeed)
+			isMovingOnWall = true
 		end
 
-		if not isTyping() and UserInputService:IsKeyDown(Enum.KeyCode.Space) then
-			local normal = currentNormal
-			release(true)
-			jumpCooldownUntil = now + JUMP_COOLDOWN
-			root.AssemblyLinearVelocity = (normal * 35) + Vector3.new(0, 25, 0)
+		bodyVel.Velocity = vel
+
+		local targetCFrame = CFrame.lookAt(root.Position, root.Position - normal, wallUp)
+		bodyGyro.CFrame = bodyGyro.CFrame:Lerp(targetCFrame, 0.28)
+
+		local track = getClimbTrack()
+		if track then
+			if isMovingOnWall then
+				if not track.IsPlaying then
+					pcall(function() track:Play(0.15) end)
+				end
+				pcall(function() track:AdjustSpeed(math.clamp(vel.Magnitude / 16, 0.6, 1.8)) end)
+			else
+				pcall(function() track:AdjustSpeed(0) end)
+			end
 		end
 	end
 
@@ -2710,21 +2635,15 @@ local function setupCharacter(char)
 		if W.mode == "sling" then return poses.sling end
 		if W.mode == "hang" then return poses.hang(now) end
 		if W.mode == "invert" then
-			if invertAnimTrack and invertAnimTrack.IsPlaying then
-				return nil
-			end
+			if invertAnimTrack and invertAnimTrack.IsPlaying then return nil end
 			return poses.invert(now)
 		end
 		if airMode and swingHeld then return poses.swing(now) end
-		if isOnWall then return nil end
-		if airMode then return nil end
+		if isOnWall or airMode then return nil end
 
 		local moving = hum.MoveDirection.Magnitude > 0.1
-		local grounded = hum.FloorMaterial ~= Enum.Material.Air
-		if grounded then
-			if features.sprint and sprintHeld and moving then
-				return poses.sprint
-			end
+		if hum.FloorMaterial ~= Enum.Material.Air then
+			if features.sprint and sprintHeld and moving then return poses.sprint end
 			if not moving then
 				if poseOn and features.tricks then return poses.crouch(now) end
 				if features.idle then return poses.idle(now) end
@@ -2741,106 +2660,48 @@ local function setupCharacter(char)
 		local flat = Vector3.new(v.X, 0, v.Z).Magnitude
 		local sprinting = features.sprint and sprintHeld
 		local grounded = (not airMode) and hum.FloorMaterial ~= Enum.Material.Air
-
 		trail.Enabled = speed > 42 and (sprinting or airMode)
 		dust.Rate = (sprinting and grounded and flat > 20) and 35 or 0
-
-		if (sprinting and flat > 20) or (airMode and speed > 30) then
-			fovExtra = math.clamp((speed - 24) * 0.28, 0, 24)
-		else
-			fovExtra = 0
-		end
+		fovExtra = ((sprinting and flat > 20) or (airMode and speed > 30)) and math.clamp((speed - 24) * 0.28, 0, 24) or 0
 	end
 
 	local lastStatus = ""
 	local function updateStatus()
 		local s = "Idle"
-		if trick then
-			s = trick.def.name
-		elseif W.mode == "swing" then
-			s = string.format("Web swinging (#%d)", qWebAnimToggle == 0 and 1 or qWebAnimToggle)
-		elseif W.mode == "zip" then
-			s = string.format("Web zip (#%d)", qWebAnimToggle == 0 and 1 or qWebAnimToggle)
-		elseif W.mode == "sling" then
-			s = "Slingshot (Y anim)"
-		elseif W.mode == "hang" then
-			s = "Hanging"
-		elseif W.mode == "invert" then
-			s = invertFrozen and "Inverted (mid-freeze)" or "Inverted (loading)"
-		elseif airMode and swingHeld then
-			s = "Swinging"
-		elseif isOnWall then
-			local em = getActiveClimbEmote()
-			s = string.format("Climbing [%s]", em and em.label or "emote")
+		if trick then s = trick.def.name
+		elseif W.mode == "swing" then s = string.format("Web swinging (Q#%d)", math.max(1, lastQSlot))
+		elseif W.mode == "zip" then s = string.format("Web zip (Q#%d)", math.max(1, lastQSlot))
+		elseif W.mode == "sling" then s = string.format("Slingshot (Y#%d)", math.max(1, lastYSlot))
+		elseif W.mode == "hang" then s = "Hanging"
+		elseif W.mode == "invert" then s = string.format("Inverted P#%d %s", math.max(1, lastPSlot), invertFrozen and "[frozen]" or "[loading]")
+		elseif airMode and swingHeld then s = "Swinging"
+		elseif isOnWall then s = "Climbing v2"
 		end
 		s = "Status: " .. s
-		if s ~= lastStatus and statusLabel.Parent then
-			lastStatus = s
-			statusLabel.Text = s
-		end
+		if s ~= lastStatus and statusLabel.Parent then lastStatus = s; statusLabel.Text = s end
 	end
 
 	local function step(dt)
 		local now = os.clock()
-
 		applyBoost(boosts.speed, hum, features.sprint and sprintHeld and not isTyping())
 		if hum.UseJumpPower then
-			applyBoost(boosts.jumpP, hum, features.jump)
-			applyBoost(boosts.jumpH, hum, false)
+			applyBoost(boosts.jumpP, hum, features.jump); applyBoost(boosts.jumpH, hum, false)
 		else
-			applyBoost(boosts.jumpH, hum, features.jump)
-			applyBoost(boosts.jumpP, hum, false)
+			applyBoost(boosts.jumpH, hum, features.jump); applyBoost(boosts.jumpP, hum, false)
 		end
 
-		if req.pose then
-			req.pose = false
-			poseOn = features.tricks and not poseOn
-		end
-		if req.rotate then
-			req.rotate = false
-			if isOnWall then
-				climbRot = (climbRot + math.pi / 2) % (math.pi * 2)
-			end
-		end
-		if req.trick then
-			local idx = req.trick
-			req.trick = nil
-			startTrick(idx)
-		end
-		if not features.tricks then
-			trick = nil
-			poseOn = false
-		end
+		if req.pose then req.pose = false; poseOn = features.tricks and not poseOn end
+		if req.rotate then req.rotate = false; if isOnWall then climbRot = (climbRot + math.pi / 2) % (math.pi * 2) end end
+		if req.trick then local idx = req.trick; req.trick = nil; startTrick(idx) end
+		if not features.tricks then trick = nil; poseOn = false end
 
 		webStep(dt, now)
 
 		local gapAir = swingHeld and features.web and W.mode == "none" and groundDistance() > 4.5
 		local wantAir = (W.mode ~= "none") or (trick ~= nil) or gapAir
-		if wantAir then
-			enterAir()
-		elseif airMode then
-			leaveAir()
-		end
+		if wantAir then enterAir() elseif airMode then leaveAir() end
 
-		if airMode then
-			airControl()
-			trickStep(now)
-		else
-			wallStep(dt)
-		end
-
-		local shouldPlayClimbEmote = isOnWall and (not airMode) and (not trick) and (W.mode == "none")
-		if req.cycleEmote then
-			req.cycleEmote = false
-			if shouldPlayClimbEmote and #climbEmotes > 0 then
-				activeEmoteIndex = (activeEmoteIndex % #climbEmotes) + 1
-				saveConfig()
-				if refreshEmoteListUI then refreshEmoteListUI() end
-				syncClimbEmote(true, true)
-			end
-		else
-			syncClimbEmote(shouldPlayClimbEmote, false)
-		end
+		if airMode then airControl(); trickStep(now) else wallStep(dt) end
 
 		local target = computeTarget(now)
 		overrideAnim = (not isOnWall) and (target ~= nil and target ~= poses.sprint)
@@ -2850,40 +2711,25 @@ local function setupCharacter(char)
 	end
 
 	local function restoreAll(snap)
-		pcall(stopQWebAnim)
-		pcall(stopYWebAnim)
-		pcall(stopClimbEmote)
-		pcall(stopInvertAnim)
-		pcall(endWeb, false)
+		pcall(stopQWebAnim); pcall(stopYWebAnim); pcall(stopTrack, climbTrack); climbTrack = nil; lastClimbAnimId = nil
+		pcall(stopInvertAnim); pcall(endWeb, false)
 		trick = nil
 		pcall(function()
 			if airMode then
-				airMode = false
-				alignOri.Enabled = false
-				if hum.Parent then
-					hum.PlatformStand = false
-					hum.AutoRotate = true
-				end
+				airMode = false; alignOri.Enabled = false
+				if hum.Parent then hum.PlatformStand = false; hum.AutoRotate = true end
 				if snap and hum.Health > 0 and root.Parent then snapUpright() end
 			end
 		end)
-		pcall(release, snap)
-		pcall(restoreJoints)
-		pcall(function()
-			applyBoost(boosts.speed, hum, false)
-			applyBoost(boosts.jumpP, hum, false)
-			applyBoost(boosts.jumpH, hum, false)
-		end)
-		pcall(function() trail.Enabled = false end)
-		pcall(function() dust.Rate = 0 end)
+		pcall(release, snap); pcall(restoreJoints)
+		pcall(function() applyBoost(boosts.speed, hum, false); applyBoost(boosts.jumpP, hum, false); applyBoost(boosts.jumpH, hum, false) end)
+		pcall(function() trail.Enabled = false end); pcall(function() dust.Rate = 0 end)
 		fovExtra = 0
 	end
 
 	charCleanup = function()
-		alive = false
-		stepConn:Disconnect()
-		restoreAll(true)
-		for _, inst in ipairs({ trail, dust, burst, handAtt, topAtt, botAtt, feetAtt, vectorForce, alignOri, attachment }) do
+		alive = false; stepConn:Disconnect(); restoreAll(true)
+		for _, inst in ipairs({ trail, dust, burst, handAtt, topAtt, botAtt, feetAtt, alignOri, attachment }) do
 			pcall(function() inst:Destroy() end)
 		end
 	end
@@ -2891,17 +2737,8 @@ local function setupCharacter(char)
 	local errorCount = 0
 	local renderConn
 	renderConn = RunService.RenderStepped:Connect(function(dt)
-		if not alive then
-			renderConn:Disconnect()
-			return
-		end
-
-		if not char.Parent or hum.Health <= 0 then
-			alive = false
-			restoreAll(false)
-			renderConn:Disconnect()
-			return
-		end
+		if not alive then renderConn:Disconnect(); return end
+		if not char.Parent or hum.Health <= 0 then alive = false; restoreAll(false); renderConn:Disconnect(); return end
 
 		local ok, err = pcall(step, dt)
 		if ok then
@@ -2911,27 +2748,17 @@ local function setupCharacter(char)
 			warn("[SpidermanGui] error: " .. tostring(err))
 			restoreAll(true)
 			if errorCount >= MAX_CONSECUTIVE_ERRORS then
-				for _, n in ipairs(FEATURE_ORDER) do
-					setFeature(n, false)
-				end
+				for _, n in ipairs(FEATURE_ORDER) do setFeature(n, false) end
 				swingHeld = false
-				if statusLabel.Parent then
-					lastStatus = ""
-					statusLabel.Text = "Status: error - see output (F9)"
-				end
+				if statusLabel.Parent then lastStatus = ""; statusLabel.Text = "Status: error - see output (F9)" end
 			end
 		end
 	end)
 	table.insert(connections, renderConn)
 end
 
-if player.Character then
-	task.spawn(setupCharacter, player.Character)
-end
+if player.Character then task.spawn(setupCharacter, player.Character) end
 conn(player.CharacterAdded, setupCharacter)
-conn(player.CharacterRemoving, function()
-	if charCleanup then pcall(charCleanup) end
-	charCleanup = nil
-end)
+conn(player.CharacterRemoving, function() if charCleanup then pcall(charCleanup) end; charCleanup = nil end)
 
 setVisible(true)
