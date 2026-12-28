@@ -1,0 +1,533 @@
+-- Dịch vụ
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- ================= CÀI ĐẶT MẶC ĐỊNH =================
+local CM_TO_STUDS = 1 / 28 -- 1 stud ~ 28 cm
+local dashDistanceCm = 500
+local dashDuration = 0.14
+local cooldown = 0.35
+local emergencyCooldown = 0.15 -- Hồi chiêu nhanh hơn nếu bị Nextbot TP áp sát
+local isCooldown = false
+local lastDashTime = 0
+
+-- Cài đặt Auto Né Nextbot
+local autoDodgeEnabled = false
+local autoDodgeKey = Enum.KeyCode.K
+local dodgeTriggerStuds = 24 -- Bán kính quét cơ bản
+local predictTime = 0.22 -- Thời gian dự đoán hướng lao tới của bot (giây)
+
+-- Phím kích hoạt thủ công
+local currentBind = Enum.KeyCode.Q
+local isRebinding = false
+
+-- Màu bóng mờ mặc định
+local afterimageColor = Color3.fromRGB(100, 220, 255)
+
+-- Danh sách cache Nextbot để quét cực nhanh
+local nextbotCache = {}
+
+local function getBindName(bind)
+	if bind == Enum.UserInputType.MouseButton1 then
+		return "Chuột Trái"
+	elseif bind == Enum.UserInputType.MouseButton2 then
+		return "Chuột Phải"
+	elseif bind == Enum.UserInputType.MouseButton3 then
+		return "Chuột Giữa"
+	else
+		return bind.Name
+	end
+end
+
+-- ================= TẠO GIAO DIỆN (GUI) =================
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "LangBaViBoGUI"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = playerGui
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.new(0, 260, 0, 315)
+frame.Position = UDim2.new(0.02, 0, 0.52, 0)
+frame.BackgroundColor3 = Color3.fromRGB(22, 22, 32)
+frame.BackgroundTransparency = 0.15
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Draggable = true
+frame.Parent = screenGui
+
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
+local uiStroke = Instance.new("UIStroke", frame)
+uiStroke.Color = afterimageColor
+uiStroke.Thickness = 2
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 32)
+title.BackgroundTransparency = 1
+title.Text = "Lăng Ba Vi Bộ AI (Né Tường)"
+title.TextColor3 = afterimageColor
+title.Font = Enum.Font.GothamBold
+title.TextSize = 15
+title.Parent = frame
+
+-- --- PHẦN 1: KHOẢNG CÁCH LƯỚT ---
+local distLabel = Instance.new("TextLabel")
+distLabel.Size = UDim2.new(1, -20, 0, 20)
+distLabel.Position = UDim2.new(0, 10, 0, 35)
+distLabel.BackgroundTransparency = 1
+distLabel.Text = "Khoảng cách lướt: " .. dashDistanceCm .. " cm"
+distLabel.TextColor3 = Color3.fromRGB(230, 230, 230)
+distLabel.Font = Enum.Font.Gotham
+distLabel.TextSize = 13
+distLabel.TextXAlignment = Enum.TextXAlignment.Left
+distLabel.Parent = frame
+
+local inputBox = Instance.new("TextBox")
+inputBox.Size = UDim2.new(0, 145, 0, 28)
+inputBox.Position = UDim2.new(0, 10, 0, 58)
+inputBox.BackgroundColor3 = Color3.fromRGB(40, 40, 55)
+inputBox.Text = tostring(dashDistanceCm)
+inputBox.PlaceholderText = "Nhập cm..."
+inputBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+inputBox.Font = Enum.Font.GothamBold
+inputBox.TextSize = 13
+inputBox.Parent = frame
+Instance.new("UICorner", inputBox).CornerRadius = UDim.new(0, 6)
+
+local applyBtn = Instance.new("TextButton")
+applyBtn.Size = UDim2.new(0, 85, 0, 28)
+applyBtn.Position = UDim2.new(0, 165, 0, 58)
+applyBtn.BackgroundColor3 = Color3.fromRGB(0, 170, 255)
+applyBtn.Text = "Lưu"
+applyBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+applyBtn.Font = Enum.Font.GothamBold
+applyBtn.TextSize = 13
+applyBtn.Parent = frame
+Instance.new("UICorner", applyBtn).CornerRadius = UDim.new(0, 6)
+
+-- --- PHẦN 2: ĐỔI PHÍM / CHUỘT ---
+local bindLabel = Instance.new("TextLabel")
+bindLabel.Size = UDim2.new(1, -20, 0, 20)
+bindLabel.Position = UDim2.new(0, 10, 0, 96)
+bindLabel.BackgroundTransparency = 1
+bindLabel.Text = "Phím kích hoạt (Bàn phím / Chuột):"
+bindLabel.TextColor3 = Color3.fromRGB(230, 230, 230)
+bindLabel.Font = Enum.Font.Gotham
+bindLabel.TextSize = 13
+bindLabel.TextXAlignment = Enum.TextXAlignment.Left
+bindLabel.Parent = frame
+
+local bindBtn = Instance.new("TextButton")
+bindBtn.Size = UDim2.new(1, -20, 0, 30)
+bindBtn.Position = UDim2.new(0, 10, 0, 118)
+bindBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 70)
+bindBtn.Text = "Phím hiện tại: " .. getBindName(currentBind)
+bindBtn.TextColor3 = Color3.fromRGB(255, 220, 100)
+bindBtn.Font = Enum.Font.GothamBold
+bindBtn.TextSize = 13
+bindBtn.Parent = frame
+Instance.new("UICorner", bindBtn).CornerRadius = UDim.new(0, 6)
+
+-- --- PHẦN 3: AUTO NÉ NEXTBOT ---
+local dodgeBtn = Instance.new("TextButton")
+dodgeBtn.Size = UDim2.new(1, -20, 0, 32)
+dodgeBtn.Position = UDim2.new(0, 10, 0, 158)
+dodgeBtn.BackgroundColor3 = Color3.fromRGB(160, 45, 45)
+dodgeBtn.Text = "Auto Né Nextbot [K]: TẮT"
+dodgeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+dodgeBtn.Font = Enum.Font.GothamBold
+dodgeBtn.TextSize = 13
+dodgeBtn.Parent = frame
+Instance.new("UICorner", dodgeBtn).CornerRadius = UDim.new(0, 6)
+
+local rangeLabel = Instance.new("TextLabel")
+rangeLabel.Size = UDim2.new(0, 155, 0, 24)
+rangeLabel.Position = UDim2.new(0, 10, 0, 196)
+rangeLabel.BackgroundTransparency = 1
+rangeLabel.Text = "Bán kính quét (studs):"
+rangeLabel.TextColor3 = Color3.fromRGB(200, 200, 200)
+rangeLabel.Font = Enum.Font.Gotham
+rangeLabel.TextSize = 12
+rangeLabel.TextXAlignment = Enum.TextXAlignment.Left
+rangeLabel.Parent = frame
+
+local rangeBox = Instance.new("TextBox")
+rangeBox.Size = UDim2.new(0, 75, 0, 24)
+rangeBox.Position = UDim2.new(0, 175, 0, 196)
+rangeBox.BackgroundColor3 = Color3.fromRGB(40, 40, 55)
+rangeBox.Text = tostring(dodgeTriggerStuds)
+rangeBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+rangeBox.Font = Enum.Font.GothamBold
+rangeBox.TextSize = 12
+rangeBox.Parent = frame
+Instance.new("UICorner", rangeBox).CornerRadius = UDim.new(0, 5)
+
+-- --- PHẦN 4: ĐỔI MÀU ---
+local colorLabel = Instance.new("TextLabel")
+colorLabel.Size = UDim2.new(1, -20, 0, 20)
+colorLabel.Position = UDim2.new(0, 10, 0, 228)
+colorLabel.BackgroundTransparency = 1
+colorLabel.Text = "Màu bóng mờ:"
+colorLabel.TextColor3 = Color3.fromRGB(230, 230, 230)
+colorLabel.Font = Enum.Font.Gotham
+colorLabel.TextSize = 13
+colorLabel.TextXAlignment = Enum.TextXAlignment.Left
+colorLabel.Parent = frame
+
+local presetColors = {
+	Color3.fromRGB(100, 220, 255),
+	Color3.fromRGB(255, 70, 70),
+	Color3.fromRGB(180, 70, 255),
+	Color3.fromRGB(70, 255, 130),
+	Color3.fromRGB(255, 215, 0),
+	Color3.fromRGB(255, 255, 255),
+}
+
+local function setColor(col)
+	afterimageColor = col
+	uiStroke.Color = col
+	title.TextColor3 = col
+end
+
+for i, col in ipairs(presetColors) do
+	local colBtn = Instance.new("TextButton")
+	colBtn.Size = UDim2.new(0, 34, 0, 24)
+	colBtn.Position = UDim2.new(0, 10 + (i - 1) * 41, 0, 252)
+	colBtn.BackgroundColor3 = col
+	colBtn.Text = ""
+	colBtn.Parent = frame
+	Instance.new("UICorner", colBtn).CornerRadius = UDim.new(0, 5)
+	colBtn.MouseButton1Click:Connect(function() setColor(col) end)
+end
+
+local hexBox = Instance.new("TextBox")
+hexBox.Size = UDim2.new(1, -20, 0, 22)
+hexBox.Position = UDim2.new(0, 10, 0, 282)
+hexBox.BackgroundColor3 = Color3.fromRGB(40, 40, 55)
+hexBox.PlaceholderText = "Hoặc nhập mã Hex (VD: #FF00AA) rồi Enter"
+hexBox.Text = ""
+hexBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+hexBox.Font = Enum.Font.Gotham
+hexBox.TextSize = 11
+hexBox.Parent = frame
+Instance.new("UICorner", hexBox).CornerRadius = UDim.new(0, 5)
+
+-- ================= SỰ KIỆN GUI =================
+local function toggleAutoDodge()
+	autoDodgeEnabled = not autoDodgeEnabled
+	if autoDodgeEnabled then
+		dodgeBtn.Text = "Auto Né Nextbot [K]: BẬT"
+		dodgeBtn.BackgroundColor3 = Color3.fromRGB(40, 170, 80)
+	else
+		dodgeBtn.Text = "Auto Né Nextbot [K]: TẮT"
+		dodgeBtn.BackgroundColor3 = Color3.fromRGB(160, 45, 45)
+	end
+end
+
+dodgeBtn.MouseButton1Click:Connect(toggleAutoDodge)
+
+applyBtn.MouseButton1Click:Connect(function()
+	local num = tonumber(inputBox.Text)
+	if num and num > 0 then
+		dashDistanceCm = num
+		distLabel.Text = "Khoảng cách lướt: " .. dashDistanceCm .. " cm"
+	else
+		inputBox.Text = tostring(dashDistanceCm)
+	end
+end)
+
+rangeBox.FocusLost:Connect(function()
+	local num = tonumber(rangeBox.Text)
+	if num and num > 0 then
+		dodgeTriggerStuds = num
+	else
+		rangeBox.Text = tostring(dodgeTriggerStuds)
+	end
+end)
+
+bindBtn.MouseButton1Click:Connect(function()
+	isRebinding = true
+	bindBtn.Text = "Hãy bấm phím hoặc chuột..."
+	bindBtn.TextColor3 = Color3.fromRGB(100, 255, 100)
+end)
+
+hexBox.FocusLost:Connect(function(enterPressed)
+	if enterPressed and hexBox.Text ~= "" then
+		local success, col = pcall(function() return Color3.fromHex(hexBox.Text) end)
+		if success then
+			setColor(col)
+			hexBox.Text = ""
+		end
+	end
+end)
+
+-- ================= HIỆU ỨNG BÓNG MỜ =================
+local function createAfterimage(character)
+	character.Archivable = true
+	local clone = character:Clone()
+	character.Archivable = false
+
+	for _, obj in ipairs(clone:GetDescendants()) do
+		if obj:IsA("BasePart") then
+			obj.Anchored = true
+			obj.CanCollide = false
+			obj.CastShadow = false
+			obj.Material = Enum.Material.Neon
+			obj.Color = afterimageColor
+			obj.Transparency = 0.45
+			TweenService:Create(obj, TweenInfo.new(0.32), {Transparency = 1}):Play()
+		elseif obj:IsA("Decal") or obj:IsA("Texture") or obj:IsA("Script") or obj:IsA("LocalScript") or obj:IsA("Humanoid") then
+			obj:Destroy()
+		end
+	end
+
+	clone.Parent = workspace
+	task.delay(0.35, function() clone:Destroy() end)
+end
+
+-- ================= HÀM BỨC TỐC =================
+local function performDash(customDir, isEmergency)
+	local now = tick()
+	if isCooldown then
+		-- Nếu bị TP áp sát khẩn cấp và đã qua cooldown khẩn cấp thì cho phép lướt luôn
+		if not (isEmergency and (now - lastDashTime) >= emergencyCooldown) then
+			return
+		end
+	end
+	
+	local character = player.Character
+	if not character then return end
+	
+	local hrp = character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character:FindFirstChild("Humanoid")
+	if not hrp or not humanoid or humanoid.Health <= 0 then return end
+
+	isCooldown = true
+	lastDashTime = now
+
+	local moveDir = customDir
+	if not moveDir then
+		moveDir = humanoid.MoveDirection
+		if moveDir.Magnitude == 0 then
+			moveDir = hrp.CFrame.LookVector
+		end
+	end
+	moveDir = Vector3.new(moveDir.X, 0, moveDir.Z)
+	if moveDir.Magnitude == 0 then
+		moveDir = hrp.CFrame.LookVector
+	end
+	moveDir = moveDir.Unit
+
+	local distanceStuds = dashDistanceCm * CM_TO_STUDS
+	local speed = distanceStuds / dashDuration
+
+	local attachment = Instance.new("Attachment", hrp)
+	local linearVel = Instance.new("LinearVelocity")
+	linearVel.Attachment0 = attachment
+	linearVel.MaxForce = math.huge
+	linearVel.VectorVelocity = moveDir * speed
+	linearVel.Parent = hrp
+
+	local startTime = tick()
+	task.spawn(function()
+		while tick() - startTime < dashDuration do
+			createAfterimage(character)
+			task.wait(0.035)
+		end
+	end)
+
+	task.delay(dashDuration, function()
+		if linearVel then linearVel:Destroy() end
+		if attachment then attachment:Destroy() end
+	end)
+
+	task.delay(cooldown, function()
+		isCooldown = false
+	end)
+end
+
+-- ================= QUẢN LÝ CACHE NEXTBOT =================
+local function isNextbot(model)
+	if not model or not model:IsA("Model") then return false end
+	if model == player.Character then return false end
+	if Players:GetPlayerFromCharacter(model) ~= nil then return false end
+	return model:GetAttribute("Team") == "Nextbot" or model:GetAttribute("AI") == true
+end
+
+local function refreshNextbotCache()
+	table.clear(nextbotCache)
+	local playersFolder = workspace:FindFirstChild("Players")
+	if not playersFolder then return end
+	for _, obj in ipairs(playersFolder:GetChildren()) do
+		if isNextbot(obj) then
+			table.insert(nextbotCache, obj)
+		end
+	end
+end
+
+local function hookPlayersFolder()
+	local playersFolder = workspace:FindFirstChild("Players")
+	if not playersFolder then return end
+	refreshNextbotCache()
+	playersFolder.ChildAdded:Connect(function(child)
+		task.defer(function()
+			if isNextbot(child) then
+				table.insert(nextbotCache, child)
+			end
+		end)
+	end)
+	playersFolder.ChildRemoved:Connect(function(child)
+		local idx = table.find(nextbotCache, child)
+		if idx then
+			table.remove(nextbotCache, idx)
+		end
+	end)
+end
+hookPlayersFolder()
+
+-- ================= TÌM HƯỚNG NÉ THÔNG MINH (TRÁNH TƯỜNG + TRÁNH BỊ DỒN GÓC) =================
+local function getBestEscapeDirection(myHrp, threats)
+	local character = player.Character
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	local ignoreList = {character}
+	local playersFolder = workspace:FindFirstChild("Players")
+	if playersFolder then
+		table.insert(ignoreList, playersFolder) -- Chỉ raycast tường/địa hình, không chặn bởi nhân vật/bot
+	end
+	rayParams.FilterDescendantsInstances = ignoreList
+
+	local desiredDashStuds = math.max(dashDistanceCm * CM_TO_STUDS, 14)
+	local checkDist = desiredDashStuds + 6
+
+	-- Kiểm tra 12 hướng quanh nhân vật (mỗi hướng cách nhau 30 độ)
+	local bestDir = nil
+	local bestScore = -math.huge
+
+	for i = 0, 11 do
+		local angle = math.rad(i * 30)
+		local dir = Vector3.new(math.cos(angle), 0, math.sin(angle))
+
+		-- 1. Raycast kiểm tra xem hướng này có bị tường chắn không
+		local rayResult = workspace:Raycast(myHrp.Position, dir * checkDist, rayParams)
+		local clearDist = rayResult and (rayResult.Position - myHrp.Position).Magnitude or checkDist
+
+		-- 2. Tính vị trí giả định sau khi lướt theo hướng này
+		local safeMoveDist = math.min(desiredDashStuds, math.max(0, clearDist - 2.5))
+		local futurePos = myHrp.Position + dir * safeMoveDist
+
+		-- 3. Chấm điểm: càng xa các con Nextbot càng tốt + ưu tiên hướng thoáng không vướng tường
+		local minBotDist = math.huge
+		for _, botPos in ipairs(threats) do
+			local d = (futurePos - botPos).Magnitude
+			if d < minBotDist then
+				minBotDist = d
+			end
+		end
+
+		local wallPenalty = 0
+		if clearDist < 8 then
+			wallPenalty = -40 -- Hướng sát tường bị trừ điểm nặng để không tự đâm vào góc
+		elseif clearDist < desiredDashStuds then
+			wallPenalty = -12
+		end
+
+		local score = minBotDist + (safeMoveDist * 0.4) + wallPenalty
+
+		if score > bestScore then
+			bestScore = score
+			bestDir = dir
+		end
+	end
+
+	return bestDir
+end
+
+-- ================= VÒNG LẶP QUÉT NEXTBOT (SIÊU NHẠY + DỰ ĐOÁN TP/TỐC ĐỘ) =================
+RunService.PreSimulation:Connect(function()
+	if not autoDodgeEnabled then return end
+
+	local character = player.Character
+	if not character then return end
+	local myHrp = character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character:FindFirstChild("Humanoid")
+	if not myHrp or not humanoid or humanoid.Health <= 0 then return end
+
+	local threats = {}
+	local isDanger = false
+	local isEmergency = false
+
+	for i = #nextbotCache, 1, -1 do
+		local bot = nextbotCache[i]
+		if bot and bot.Parent then
+			local botHrp = bot:FindFirstChild("HumanoidRootPart")
+			if botHrp then
+				local currentDist = (botHrp.Position - myHrp.Position).Magnitude
+				-- Dự đoán vị trí tiếp theo nếu bot chạy cực nhanh
+				local vel = botHrp.AssemblyLinearVelocity
+				local predictedPos = botHrp.Position + Vector3.new(vel.X, 0, vel.Z) * predictTime
+				local predictedDist = (predictedPos - myHrp.Position).Magnitude
+
+				local effectiveDist = math.min(currentDist, predictedDist)
+				-- Mở rộng bán kính cảnh báo nếu bot đang lao tới nhanh
+				local dynamicRange = dodgeTriggerStuds + (vel.Magnitude * 0.12)
+
+				if effectiveDist < dynamicRange then
+					isDanger = true
+					table.insert(threats, predictedPos)
+					-- Nếu bot áp sát quá gần (hoặc mới TP sát mặt) -> kích hoạt khẩn cấp
+					if currentDist < 12 then
+						isEmergency = true
+					end
+				end
+			end
+		else
+			table.remove(nextbotCache, i)
+		end
+	end
+
+	if isDanger then
+		local bestDir = getBestEscapeDirection(myHrp, threats)
+		if bestDir then
+			performDash(bestDir, isEmergency)
+		end
+	end
+end)
+
+-- ================= LẮNG NGHE PHÍM & CHUỘT =================
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if isRebinding then
+		if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode ~= Enum.KeyCode.Unknown then
+			currentBind = input.KeyCode
+			isRebinding = false
+			bindBtn.Text = "Phím hiện tại: " .. getBindName(currentBind)
+			bindBtn.TextColor3 = Color3.fromRGB(255, 220, 100)
+			return
+		elseif input.UserInputType == Enum.UserInputType.MouseButton1 
+			or input.UserInputType == Enum.UserInputType.MouseButton2 
+			or input.UserInputType == Enum.UserInputType.MouseButton3 then
+			if not gameProcessed then
+				currentBind = input.UserInputType
+				isRebinding = false
+				bindBtn.Text = "Phím hiện tại: " .. getBindName(currentBind)
+				bindBtn.TextColor3 = Color3.fromRGB(255, 220, 100)
+			end
+			return
+		end
+	end
+
+	if gameProcessed then return end
+
+	if input.KeyCode == autoDodgeKey then
+		toggleAutoDodge()
+		return
+	end
+
+	if input.KeyCode == currentBind or input.UserInputType == currentBind then
+		performDash(nil, false)
+	end
+end)
