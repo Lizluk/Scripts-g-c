@@ -1,971 +1,1336 @@
---!native
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local SoundService = game:GetService("SoundService")
+local StarterGui = game:GetService("StarterGui")
+local HttpService = game:GetService("HttpService")
 
-local SESSION_ID = tostring(math.random(1000000, 9999999)) .. tostring(time())
+local LocalPlayer = Players.LocalPlayer
 
-if getgenv()._GRAVITY_SESSION_ID ~= nil and getgenv()._GRAVITY_DESTROY then
-	pcall(getgenv()._GRAVITY_DESTROY)
+-- Sound Effects
+local function playSound(soundId)
+    local sound = Instance.new("Sound")
+    sound.SoundId = "rbxassetid://" .. soundId
+    sound.Parent = SoundService
+    sound:Play()
+    sound.Ended:Connect(function()
+        sound:Destroy()
+    end)
 end
 
-getgenv()._GRAVITY_SESSION_ID = SESSION_ID
+-- Play initial sound
+playSound("2865227271")
 
-local function safe_service(name)
-	local service = game:GetService(name)
-	if cloneref then
-		return cloneref(service)
-	end
-	return service
+-- GUI Creation
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "SuperRingPartsGUI"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Size = UDim2.new(0, 300, 0, 560)
+MainFrame.Position = UDim2.new(0.5, -150, 0.5, -280)
+MainFrame.BorderSizePixel = 0
+MainFrame.Parent = ScreenGui
+
+local UICorner = Instance.new("UICorner")
+UICorner.CornerRadius = UDim.new(0, 20)
+UICorner.Parent = MainFrame
+
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, 0, 0, 40)
+Title.Position = UDim2.new(0, 0, 0, 0)
+Title.Text = "Super Ring Parts V6 by lukas"
+Title.TextColor3 = Color3.fromRGB(0, 0, 0)
+Title.BackgroundColor3 = Color3.fromRGB(0, 204, 204)
+Title.Font = Enum.Font.Fondamento
+Title.TextSize = 22
+Title.Parent = MainFrame
+
+local TitleCorner = Instance.new("UICorner")
+TitleCorner.CornerRadius = UDim.new(0, 20)
+TitleCorner.Parent = Title
+
+local ToggleButton = Instance.new("TextButton")
+ToggleButton.Size = UDim2.new(0.46, 0, 0, 38)
+ToggleButton.Position = UDim2.new(0.06, 0, 0.085, 0)
+ToggleButton.Text = "Tornado Off"
+ToggleButton.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
+ToggleButton.TextColor3 = Color3.fromRGB(0, 0, 0)
+ToggleButton.Font = Enum.Font.Fondamento
+ToggleButton.TextSize = 15
+ToggleButton.Parent = MainFrame
+
+local ToggleCorner = Instance.new("UICorner")
+ToggleCorner.CornerRadius = UDim.new(0, 10)
+ToggleCorner.Parent = ToggleButton
+
+local PlayersToggleButton = Instance.new("TextButton")
+PlayersToggleButton.Size = UDim2.new(0.2, 0, 0, 38)
+PlayersToggleButton.Position = UDim2.new(0.54, 0, 0.085, 0)
+PlayersToggleButton.Text = "Players"
+PlayersToggleButton.BackgroundColor3 = Color3.fromRGB(255, 220, 80)
+PlayersToggleButton.TextColor3 = Color3.fromRGB(0, 0, 0)
+PlayersToggleButton.Font = Enum.Font.Fondamento
+PlayersToggleButton.TextSize = 13
+PlayersToggleButton.Parent = MainFrame
+
+local PlayersBtnCorner = Instance.new("UICorner")
+PlayersBtnCorner.CornerRadius = UDim.new(0, 10)
+PlayersBtnCorner.Parent = PlayersToggleButton
+
+local SettingsToggleButton = Instance.new("TextButton")
+SettingsToggleButton.Size = UDim2.new(0.2, 0, 0, 38)
+SettingsToggleButton.Position = UDim2.new(0.755, 0, 0.085, 0)
+SettingsToggleButton.Text = "Settings"
+SettingsToggleButton.BackgroundColor3 = Color3.fromRGB(120, 220, 255)
+SettingsToggleButton.TextColor3 = Color3.fromRGB(0, 0, 0)
+SettingsToggleButton.Font = Enum.Font.Fondamento
+SettingsToggleButton.TextSize = 13
+SettingsToggleButton.Parent = MainFrame
+
+local SettingsBtnCorner = Instance.new("UICorner")
+SettingsBtnCorner.CornerRadius = UDim.new(0, 10)
+SettingsBtnCorner.Parent = SettingsToggleButton
+
+-- Default Keybinds
+local DEFAULT_KEYBINDS = {
+    toggle = "C",
+    radiusDown = "Q",
+    radiusUp = "E",
+    frontMode = "H",
+    headMode = "G",
+    launchMode = "F",
+    floorMode = "B",
+    floorDown = "Z",
+    floorUp = "X",
+    godMode = "N",
+}
+
+local KEYBIND_LABELS = {
+    toggle = "On / Off",
+    radiusDown = "Giảm bán kính (-)",
+    radiusUp = "Tăng bán kính (+)",
+    frontMode = "Hút trước mặt",
+    headMode = "Hút trên đầu",
+    launchMode = "Bắn / Rút lại",
+    floorMode = "Sàn vuông dưới chân",
+    floorDown = "Giữ hạ sàn B nhanh",
+    floorUp = "Giữ nâng sàn B nhanh",
+    godMode = "Godmode xuyên vật thể",
+}
+
+-- Configuration table
+local config = {
+    radius = 50,
+    height = 100,
+    rotationSpeed = 10,
+    attractionStrength = 1000,
+    frontDistance = 15,
+    headDistance = 12,
+    floorSize = 24,
+    floorOffsetY = -4,
+    godModeEnabled = false,
+    keybinds = {
+        toggle = DEFAULT_KEYBINDS.toggle,
+        radiusDown = DEFAULT_KEYBINDS.radiusDown,
+        radiusUp = DEFAULT_KEYBINDS.radiusUp,
+        frontMode = DEFAULT_KEYBINDS.frontMode,
+        headMode = DEFAULT_KEYBINDS.headMode,
+        launchMode = DEFAULT_KEYBINDS.launchMode,
+        floorMode = DEFAULT_KEYBINDS.floorMode,
+        floorDown = DEFAULT_KEYBINDS.floorDown,
+        floorUp = DEFAULT_KEYBINDS.floorUp,
+        godMode = DEFAULT_KEYBINDS.godMode,
+    },
+}
+
+local function saveConfig()
+    if typeof(writefile) == "function" then
+        pcall(writefile, "SuperRingPartsConfig.txt", HttpService:JSONEncode(config))
+    end
 end
 
-local v1, v2, v3, v4, v5, v6, v7 =
-	safe_service("UserInputService"),
-	safe_service("Players"),
-	safe_service("RunService"),
-	safe_service("Workspace"),
-	safe_service("StarterGui"),
-	safe_service("TweenService"),
-	safe_service("ContextActionService")
-local HttpService = safe_service("HttpService")
-
-if setthreadidentity then
-	pcall(function()
-		setthreadidentity(8)
-	end)
+local function loadConfig()
+    if typeof(isfile) == "function" and typeof(readfile) == "function" then
+        local ok, content = pcall(function()
+            if isfile("SuperRingPartsConfig.txt") then
+                return readfile("SuperRingPartsConfig.txt")
+            end
+        end)
+        if ok and content then
+            local decoded = HttpService:JSONDecode(content)
+            if type(decoded) == "table" then
+                for k, v in pairs(decoded) do
+                    if k == "keybinds" and type(v) == "table" then
+                        for action, keyName in pairs(v) do
+                            if config.keybinds[action] ~= nil and type(keyName) == "string" then
+                                config.keybinds[action] = string.upper(keyName)
+                            end
+                        end
+                    elseif config[k] ~= nil then
+                        config[k] = v
+                    end
+                end
+            end
+        end
+    end
 end
 
-local function cleanup_previous()
-	if gethui then
-		for _, gui in ipairs(gethui():GetChildren()) do
-			if gui:IsA("ScreenGui") and (gui.Name == "GravityLoading" or string.sub(gui.Name, 1, 2) == "G_") then
-				pcall(function() gui:Destroy() end)
-			end
-		end
-	elseif syn and syn.protect_gui then
-		local core = game:GetService("CoreGui")
-		for _, gui in ipairs(core:GetChildren()) do
-			if gui:IsA("ScreenGui") and (gui.Name == "GravityLoading" or string.sub(gui.Name, 1, 2) == "G_") then
-				pcall(function() gui:Destroy() end)
-			end
-		end
-	else
-		local pg = v2.LocalPlayer:FindFirstChild("PlayerGui")
-		if pg then
-			for _, gui in ipairs(pg:GetChildren()) do
-				if gui:IsA("ScreenGui") and (gui.Name == "GravityLoading" or string.sub(gui.Name, 1, 2) == "G_") then
-					pcall(function() gui:Destroy() end)
-				end
-			end
-		end
-	end
-end
-cleanup_previous()
+loadConfig()
 
-local v8, v9 = v2.LocalPlayer, v2.LocalPlayer:GetMouse()
-local is_mobile = v1.TouchEnabled and not v1.KeyboardEnabled
-local SUB_DIR = is_mobile and "mobilever/" or ""
-
-local loading_sg = Instance.new("ScreenGui")
-loading_sg.Name = "GravityLoading"
-loading_sg.DisplayOrder = 99999
-loading_sg.IgnoreGuiInset = true
-if gethui then
-	loading_sg.Parent = gethui()
-elseif syn and syn.protect_gui then
-	syn.protect_gui(loading_sg)
-	loading_sg.Parent = game:GetService("CoreGui")
-else
-	loading_sg.Parent = v8:WaitForChild("PlayerGui")
+local function getKeyLabel(action)
+    return config.keybinds[action] or DEFAULT_KEYBINDS[action]
 end
-local spinner = Instance.new("Frame", loading_sg)
-spinner.Size = UDim2.new(0, 36, 0, 36)
-spinner.Position = UDim2.new(0.5, -18, 0.5, -18)
-spinner.BackgroundTransparency = 1
-local uic = Instance.new("UICorner", spinner)
-uic.CornerRadius = UDim.new(1, 0)
-local uis = Instance.new("UIStroke", spinner)
-uis.Thickness = 3
-uis.Color = Color3.fromRGB(255, 255, 255)
-local uig = Instance.new("UIGradient", uis)
-uig.Transparency = NumberSequence.new({
-	NumberSequenceKeypoint.new(0, 0),
-	NumberSequenceKeypoint.new(0.5, 0),
-	NumberSequenceKeypoint.new(1, 1)
+
+local displayLabels = {}
+
+local function createControl(name, positionY, color, labelText, defaultValue, step, minVal, callback)
+    step = step or 10
+    minVal = minVal or 0
+
+    local DecreaseButton = Instance.new("TextButton")
+    DecreaseButton.Size = UDim2.new(0.18, 0, 0, 32)
+    DecreaseButton.Position = UDim2.new(0.08, 0, positionY, 0)
+    DecreaseButton.Text = "-"
+    DecreaseButton.BackgroundColor3 = color
+    DecreaseButton.TextColor3 = Color3.fromRGB(0, 0, 0)
+    DecreaseButton.Font = Enum.Font.Fondamento
+    DecreaseButton.TextSize = 18
+    DecreaseButton.Parent = MainFrame
+
+    local IncreaseButton = Instance.new("TextButton")
+    IncreaseButton.Size = UDim2.new(0.18, 0, 0, 32)
+    IncreaseButton.Position = UDim2.new(0.74, 0, positionY, 0)
+    IncreaseButton.Text = "+"
+    IncreaseButton.BackgroundColor3 = color
+    IncreaseButton.TextColor3 = Color3.fromRGB(0, 0, 0)
+    IncreaseButton.Font = Enum.Font.Fondamento
+    IncreaseButton.TextSize = 18
+    IncreaseButton.Parent = MainFrame
+
+    local Display = Instance.new("TextLabel")
+    Display.Size = UDim2.new(0.46, 0, 0, 32)
+    Display.Position = UDim2.new(0.27, 0, positionY, 0)
+    Display.Text = labelText .. ": " .. defaultValue
+    Display.BackgroundColor3 = Color3.fromRGB(255, 153, 51)
+    Display.TextColor3 = Color3.fromRGB(0, 0, 0)
+    Display.Font = Enum.Font.Fondamento
+    Display.TextSize = 15
+    Display.Parent = MainFrame
+
+    displayLabels[name] = Display
+
+    local TextBox = Instance.new("TextBox")
+    TextBox.Size = UDim2.new(0.84, 0, 0, 24)
+    TextBox.Position = UDim2.new(0.08, 0, positionY + 0.06, 0)
+    TextBox.PlaceholderText = "Enter " .. labelText
+    TextBox.BackgroundColor3 = Color3.fromRGB(30, 60, 220)
+    TextBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+    TextBox.Font = Enum.Font.Fondamento
+    TextBox.TextSize = 14
+    TextBox.Parent = MainFrame
+
+    local TextBoxCorner = Instance.new("UICorner")
+    TextBoxCorner.CornerRadius = UDim.new(0, 8)
+    TextBoxCorner.Parent = TextBox
+
+    local function applyValue(newVal)
+        newVal = math.clamp(newVal, minVal, 10000)
+        Display.Text = labelText .. ": " .. newVal
+        callback(newVal)
+        playSound("12221967")
+        saveConfig()
+    end
+
+    DecreaseButton.MouseButton1Click:Connect(function()
+        local current = tonumber(Display.Text:match("%-?%d+")) or defaultValue
+        applyValue(math.max(minVal, current - step))
+    end)
+
+    IncreaseButton.MouseButton1Click:Connect(function()
+        local current = tonumber(Display.Text:match("%-?%d+")) or defaultValue
+        applyValue(math.min(10000, current + step))
+    end)
+
+    TextBox.FocusLost:Connect(function(enterPressed)
+        if enterPressed then
+            local newValue = tonumber(TextBox.Text)
+            if newValue then
+                applyValue(newValue)
+            end
+            TextBox.Text = ""
+        end
+    end)
+end
+
+createControl("Radius", 0.165, Color3.fromRGB(153, 153, 0), "Radius", config.radius, 10, 0, function(v) config.radius = v end)
+createControl("Height", 0.295, Color3.fromRGB(153, 0, 153), "Height", config.height, 10, 0, function(v) config.height = v end)
+createControl("RotationSpeed", 0.425, Color3.fromRGB(0, 153, 153), "Rot Speed", config.rotationSpeed, 5, 0, function(v) config.rotationSpeed = v end)
+createControl("AttractionStrength", 0.555, Color3.fromRGB(153, 0, 0), "Strength", config.attractionStrength, 100, 0, function(v) config.attractionStrength = v end)
+createControl("FrontDist", 0.685, Color3.fromRGB(60, 180, 120), "Dist H", config.frontDistance, 2, 0, function(v) config.frontDistance = v end)
+createControl("HeadDist", 0.815, Color3.fromRGB(220, 140, 40), "Dist G", config.headDistance, 2, 0, function(v) config.headDistance = v end)
+
+-- Minimize button
+local MinimizeButton = Instance.new("TextButton")
+MinimizeButton.Size = UDim2.new(0, 30, 0, 30)
+MinimizeButton.Position = UDim2.new(1, -35, 0, 5)
+MinimizeButton.Text = "-"
+MinimizeButton.BackgroundColor3 = Color3.fromRGB(255, 255, 0)
+MinimizeButton.TextColor3 = Color3.fromRGB(0, 0, 0)
+MinimizeButton.Font = Enum.Font.Fondamento
+MinimizeButton.TextSize = 15
+MinimizeButton.Parent = MainFrame
+
+local MinimizeCorner = Instance.new("UICorner")
+MinimizeCorner.CornerRadius = UDim.new(0, 15)
+MinimizeCorner.Parent = MinimizeButton
+
+-- Player List Panel
+local PlayerPanel = Instance.new("Frame")
+PlayerPanel.Name = "PlayerTargetPanel"
+PlayerPanel.Size = UDim2.new(0, 235, 0, 420)
+PlayerPanel.Position = UDim2.new(1, 12, 0, 0)
+PlayerPanel.BackgroundColor3 = Color3.fromRGB(24, 24, 32)
+PlayerPanel.BorderSizePixel = 0
+PlayerPanel.Visible = false
+PlayerPanel.Parent = MainFrame
+
+local PanelCorner = Instance.new("UICorner")
+PanelCorner.CornerRadius = UDim.new(0, 16)
+PanelCorner.Parent = PlayerPanel
+
+local PanelTitle = Instance.new("TextLabel")
+PanelTitle.Size = UDim2.new(1, -16, 0, 32)
+PanelTitle.Position = UDim2.new(0, 8, 0, 6)
+PanelTitle.BackgroundTransparency = 1
+PanelTitle.Text = "Player Targets"
+PanelTitle.TextColor3 = Color3.fromRGB(0, 255, 255)
+PanelTitle.Font = Enum.Font.Fondamento
+PanelTitle.TextSize = 18
+PanelTitle.Parent = PlayerPanel
+
+local ClearTargetBtn = Instance.new("TextButton")
+ClearTargetBtn.Size = UDim2.new(1, -16, 0, 28)
+ClearTargetBtn.Position = UDim2.new(0, 8, 0, 40)
+ClearTargetBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 50)
+ClearTargetBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+ClearTargetBtn.Font = Enum.Font.Fondamento
+ClearTargetBtn.TextSize = 14
+ClearTargetBtn.Text = "Clear Target (Self)"
+ClearTargetBtn.Parent = PlayerPanel
+
+local ClearCorner = Instance.new("UICorner")
+ClearCorner.CornerRadius = UDim.new(0, 8)
+ClearCorner.Parent = ClearTargetBtn
+
+local PlayerScroll = Instance.new("ScrollingFrame")
+PlayerScroll.Size = UDim2.new(1, -16, 1, -82)
+PlayerScroll.Position = UDim2.new(0, 8, 0, 74)
+PlayerScroll.BackgroundTransparency = 1
+PlayerScroll.ScrollBarThickness = 5
+PlayerScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+PlayerScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+PlayerScroll.Parent = PlayerPanel
+
+local ListLayout = Instance.new("UIListLayout")
+ListLayout.Padding = UDim.new(0, 6)
+ListLayout.SortOrder = Enum.SortOrder.Name
+ListLayout.Parent = PlayerScroll
+
+-- Settings Tab Panel (Keybinds + Floor Size/Y + Godmode)
+local SettingsPanel = Instance.new("Frame")
+SettingsPanel.Name = "SettingsPanel"
+SettingsPanel.Size = UDim2.new(0, 265, 0, 510)
+SettingsPanel.Position = UDim2.new(1, 12, 0, 0)
+SettingsPanel.BackgroundColor3 = Color3.fromRGB(20, 22, 30)
+SettingsPanel.BorderSizePixel = 0
+SettingsPanel.Visible = false
+SettingsPanel.Parent = MainFrame
+
+local SettingsCorner = Instance.new("UICorner")
+SettingsCorner.CornerRadius = UDim.new(0, 16)
+SettingsCorner.Parent = SettingsPanel
+
+local SettingsTitle = Instance.new("TextLabel")
+SettingsTitle.Size = UDim2.new(1, -16, 0, 32)
+SettingsTitle.Position = UDim2.new(0, 8, 0, 6)
+SettingsTitle.BackgroundTransparency = 1
+SettingsTitle.Text = "Keybind & Floor Settings"
+SettingsTitle.TextColor3 = Color3.fromRGB(120, 240, 255)
+SettingsTitle.Font = Enum.Font.Fondamento
+SettingsTitle.TextSize = 18
+SettingsTitle.Parent = SettingsPanel
+
+local ResetKeysBtn = Instance.new("TextButton")
+ResetKeysBtn.Size = UDim2.new(0.48, -10, 0, 28)
+ResetKeysBtn.Position = UDim2.new(0, 8, 0, 40)
+ResetKeysBtn.BackgroundColor3 = Color3.fromRGB(90, 90, 130)
+ResetKeysBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+ResetKeysBtn.Font = Enum.Font.Fondamento
+ResetKeysBtn.TextSize = 13
+ResetKeysBtn.Text = "Reset Keys"
+ResetKeysBtn.Parent = SettingsPanel
+
+local ResetCorner = Instance.new("UICorner")
+ResetCorner.CornerRadius = UDim.new(0, 8)
+ResetCorner.Parent = ResetKeysBtn
+
+local GodToggleSettingsBtn = Instance.new("TextButton")
+GodToggleSettingsBtn.Size = UDim2.new(0.5, -10, 0, 28)
+GodToggleSettingsBtn.Position = UDim2.new(0.5, 2, 0, 40)
+GodToggleSettingsBtn.BackgroundColor3 = Color3.fromRGB(140, 50, 50)
+GodToggleSettingsBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+GodToggleSettingsBtn.Font = Enum.Font.Fondamento
+GodToggleSettingsBtn.TextSize = 13
+GodToggleSettingsBtn.Text = "Godmode: OFF"
+GodToggleSettingsBtn.Parent = SettingsPanel
+
+local GodBtnCorner = Instance.new("UICorner")
+GodBtnCorner.CornerRadius = UDim.new(0, 8)
+GodBtnCorner.Parent = GodToggleSettingsBtn
+
+local SettingsScroll = Instance.new("ScrollingFrame")
+SettingsScroll.Size = UDim2.new(1, -16, 1, -82)
+SettingsScroll.Position = UDim2.new(0, 8, 0, 74)
+SettingsScroll.BackgroundTransparency = 1
+SettingsScroll.ScrollBarThickness = 5
+SettingsScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+SettingsScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+SettingsScroll.Parent = SettingsPanel
+
+local SettingsLayout = Instance.new("UIListLayout")
+SettingsLayout.Padding = UDim.new(0, 6)
+SettingsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+SettingsLayout.Parent = SettingsScroll
+
+local listeningAction = nil
+local keybindButtons = {}
+
+local function refreshKeybindButtons()
+    for action, btn in pairs(keybindButtons) do
+        local isListening = (listeningAction == action)
+        btn.Text = isListening and "Press key..." or ("[" .. getKeyLabel(action) .. "]")
+        btn.BackgroundColor3 = isListening and Color3.fromRGB(255, 190, 40) or Color3.fromRGB(52, 58, 82)
+        btn.TextColor3 = isListening and Color3.fromRGB(0, 0, 0) or Color3.fromRGB(255, 255, 255)
+    end
+end
+
+local orderIndex = 0
+local function createKeybindRow(action)
+    orderIndex += 1
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 38)
+    row.BackgroundColor3 = Color3.fromRGB(34, 38, 52)
+    row.BorderSizePixel = 0
+    row.LayoutOrder = orderIndex
+    row.Parent = SettingsScroll
+
+    local rCorner = Instance.new("UICorner")
+    rCorner.CornerRadius = UDim.new(0, 8)
+    rCorner.Parent = row
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(0.62, -8, 1, 0)
+    lbl.Position = UDim2.new(0, 8, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.TextColor3 = Color3.fromRGB(240, 240, 245)
+    lbl.Font = Enum.Font.Fondamento
+    lbl.TextSize = 13
+    lbl.TextTruncate = Enum.TextTruncate.AtEnd
+    lbl.Text = KEYBIND_LABELS[action]
+    lbl.Parent = row
+
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0.34, 0, 0.78, 0)
+    btn.Position = UDim2.new(0.64, 0, 0.11, 0)
+    btn.Font = Enum.Font.Fondamento
+    btn.TextSize = 13
+    btn.Parent = row
+
+    local bCorner = Instance.new("UICorner")
+    bCorner.CornerRadius = UDim.new(0, 6)
+    bCorner.Parent = btn
+
+    btn.MouseButton1Click:Connect(function()
+        listeningAction = (listeningAction == action) and nil or action
+        refreshKeybindButtons()
+        playSound("12221967")
+    end)
+
+    keybindButtons[action] = btn
+end
+
+for _, action in ipairs({
+    "toggle", "radiusDown", "radiusUp",
+    "frontMode", "headMode", "launchMode",
+    "floorMode", "floorDown", "floorUp", "godMode"
+}) do
+    createKeybindRow(action)
+end
+
+local floorRowLabels = {}
+
+local function createFloorConfigRow(key, label, initialVal, minV, maxV, stepV, onChange)
+    orderIndex += 1
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 66)
+    row.BackgroundColor3 = Color3.fromRGB(34, 38, 52)
+    row.BorderSizePixel = 0
+    row.LayoutOrder = orderIndex
+    row.Parent = SettingsScroll
+
+    local rCorner = Instance.new("UICorner")
+    rCorner.CornerRadius = UDim.new(0, 8)
+    rCorner.Parent = row
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(0.5, -8, 0, 30)
+    lbl.Position = UDim2.new(0, 8, 0, 2)
+    lbl.BackgroundTransparency = 1
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.TextColor3 = Color3.fromRGB(240, 240, 245)
+    lbl.Font = Enum.Font.Fondamento
+    lbl.TextSize = 13
+    lbl.Text = label .. ": " .. initialVal
+    lbl.Parent = row
+    floorRowLabels[key] = { label = lbl, text = label }
+
+    local minusBtn = Instance.new("TextButton")
+    minusBtn.Size = UDim2.new(0.21, 0, 0, 28)
+    minusBtn.Position = UDim2.new(0.52, 0, 0, 3)
+    minusBtn.BackgroundColor3 = Color3.fromRGB(180, 90, 60)
+    minusBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    minusBtn.Text = "Down"
+    minusBtn.Font = Enum.Font.Fondamento
+    minusBtn.TextSize = 12
+    minusBtn.Parent = row
+
+    local plusBtn = Instance.new("TextButton")
+    plusBtn.Size = UDim2.new(0.22, 0, 0, 28)
+    plusBtn.Position = UDim2.new(0.75, 0, 0, 3)
+    plusBtn.BackgroundColor3 = Color3.fromRGB(60, 170, 110)
+    plusBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    plusBtn.Text = "Up"
+    plusBtn.Font = Enum.Font.Fondamento
+    plusBtn.TextSize = 12
+    plusBtn.Parent = row
+
+    local box = Instance.new("TextBox")
+    box.Size = UDim2.new(1, -16, 0, 24)
+    box.Position = UDim2.new(0, 8, 0, 36)
+    box.BackgroundColor3 = Color3.fromRGB(24, 28, 40)
+    box.TextColor3 = Color3.fromRGB(255, 255, 255)
+    box.PlaceholderText = "Nhập số (" .. minV .. " đến " .. maxV .. ")"
+    box.Font = Enum.Font.Fondamento
+    box.TextSize = 12
+    box.Text = ""
+    box.Parent = row
+
+    local boxCorner = Instance.new("UICorner")
+    boxCorner.CornerRadius = UDim.new(0, 6)
+    boxCorner.Parent = box
+
+    local curVal = initialVal
+    local function setVal(v, playAudio, shouldSave)
+        curVal = math.clamp(v, minV, maxV)
+        lbl.Text = label .. ": " .. math.floor(curVal * 10) / 10
+        onChange(curVal)
+        if shouldSave ~= false then
+            saveConfig()
+        end
+        if playAudio then
+            playSound("12221967")
+        end
+    end
+
+    floorRowLabels[key].setVal = setVal
+
+    minusBtn.MouseButton1Click:Connect(function() setVal(curVal - stepV, true, true) end)
+    plusBtn.MouseButton1Click:Connect(function() setVal(curVal + stepV, true, true) end)
+    box.FocusLost:Connect(function(enterPressed)
+        if enterPressed then
+            local n = tonumber(box.Text)
+            if n then
+                setVal(n, true, true)
+            end
+            box.Text = ""
+        end
+    end)
+end
+
+createFloorConfigRow("floorSize", "Floor Size", config.floorSize, 6, 120, 4, function(v) config.floorSize = v end)
+createFloorConfigRow("floorOffsetY", "Floor Y (Hạ/Nâng)", config.floorOffsetY, -120, 80, 1, function(v) config.floorOffsetY = v end)
+
+refreshKeybindButtons()
+
+ResetKeysBtn.MouseButton1Click:Connect(function()
+    listeningAction = nil
+    for action, keyName in pairs(DEFAULT_KEYBINDS) do
+        config.keybinds[action] = keyName
+    end
+    saveConfig()
+    refreshKeybindButtons()
+    playSound("12221967")
+end)
+
+local minimized = false
+MinimizeButton.MouseButton1Click:Connect(function()
+    minimized = not minimized
+    if minimized then
+        MainFrame:TweenSize(UDim2.new(0, 300, 0, 40), "Out", "Quad", 0.3, true)
+        MinimizeButton.Text = "+"
+        for _, child in pairs(MainFrame:GetChildren()) do
+            if child:IsA("GuiObject") and child ~= Title and child ~= MinimizeButton then
+                child.Visible = false
+            end
+        end
+    else
+        MainFrame:TweenSize(UDim2.new(0, 300, 0, 560), "Out", "Quad", 0.3, true)
+        MinimizeButton.Text = "-"
+        for _, child in pairs(MainFrame:GetChildren()) do
+            if child:IsA("GuiObject") and child ~= PlayerPanel and child ~= SettingsPanel then
+                child.Visible = true
+            end
+        end
+    end
+    playSound("12221967")
+end)
+
+PlayersToggleButton.MouseButton1Click:Connect(function()
+    PlayerPanel.Visible = not PlayerPanel.Visible
+    if PlayerPanel.Visible then
+        SettingsPanel.Visible = false
+    end
+    playSound("12221967")
+end)
+
+SettingsToggleButton.MouseButton1Click:Connect(function()
+    SettingsPanel.Visible = not SettingsPanel.Visible
+    if SettingsPanel.Visible then
+        PlayerPanel.Visible = false
+    end
+    playSound("12221967")
+end)
+
+-- Draggable GUI
+local dragging, dragInput, dragStart, startPos
+local function updateDrag(input)
+    local delta = input.Position - dragStart
+    MainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+end
+
+MainFrame.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = MainFrame.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                dragging = false
+            end
+        end)
+    end
+end)
+
+MainFrame.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+        dragInput = input
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if input == dragInput and dragging then
+        updateDrag(input)
+    end
+end)
+
+-- Network / SimulationRadius
+local Workspace = game:GetService("Workspace")
+
+if not getgenv().Network then
+    getgenv().Network = {
+        BaseParts = {},
+        Velocity = Vector3.new(14.46262424, 14.46262424, 14.46262424)
+    }
+
+    local simAccum = 0
+    local function EnablePartControl()
+        LocalPlayer.ReplicationFocus = Workspace
+        RunService.Heartbeat:Connect(function(dt)
+            simAccum += dt
+            if simAccum < 0.1 then return end
+            simAccum = 0
+
+            pcall(function()
+                sethiddenproperty(LocalPlayer, "SimulationRadius", math.huge)
+            end)
+        end)
+    end
+    EnablePartControl()
+end
+
+-- Trạng thái hoạt động
+local ringPartsEnabled = false
+local mode = "tornado" -- "tornado" | "front" | "head" | "floor" | "target"
+local isLaunched = false
+local launchDirection = Vector3.zero
+local currentTargetPos = Vector3.zero
+local selectedTargetPlayer = nil
+
+local holdingFloorDown = false
+local holdingFloorUp = false
+local FLOOR_HOLD_SPEED = 24 -- studs/giây khi nhấn giữ Z/X
+
+local LAUNCH_SPEED = 180
+local MAX_ACTIVE_PARTS = 250
+local HEARTBEAT_INTERVAL = 0.03
+
+-- Godmode xuyên vật thể (NoCollisionConstraint + CanCollide off)
+local noCollisionFolder = Instance.new("Folder")
+noCollisionFolder.Name = "TomatoNoCollisionFolder"
+noCollisionFolder.Parent = Workspace
+
+local characterBaseParts = {}
+local function rebuildCharacterParts(char)
+    table.clear(characterBaseParts)
+    if not char then return end
+    for _, d in ipairs(char:GetDescendants()) do
+        if d:IsA("BasePart") then
+            table.insert(characterBaseParts, d)
+        end
+    end
+end
+
+if LocalPlayer.Character then
+    rebuildCharacterParts(LocalPlayer.Character)
+end
+LocalPlayer.CharacterAdded:Connect(function(char)
+    rebuildCharacterParts(char)
+    char.DescendantAdded:Connect(function(d)
+        if d:IsA("BasePart") then
+            table.insert(characterBaseParts, d)
+        end
+    end)
+end)
+
+local activeNoCollisions = {}
+local function clearNoCollisions()
+    for part, list in pairs(activeNoCollisions) do
+        for _, c in ipairs(list) do
+            if c and c.Parent then
+                c:Destroy()
+            end
+        end
+        activeNoCollisions[part] = nil
+    end
+end
+
+local function applyGodModeToPart(part)
+    if not config.godModeEnabled then return end
+    if not part or not part.Parent or part.Anchored then return end
+    part.CanCollide = false
+
+    if activeNoCollisions[part] then return end
+    local created = {}
+    for _, charPart in ipairs(characterBaseParts) do
+        if charPart and charPart.Parent then
+            local ok, constraint = pcall(function()
+                local nc = Instance.new("NoCollisionConstraint")
+                nc.Part0 = part
+                nc.Part1 = charPart
+                nc.Parent = noCollisionFolder
+                return nc
+            end)
+            if ok and constraint then
+                table.insert(created, constraint)
+            end
+        end
+    end
+    if #created > 0 then
+        activeNoCollisions[part] = created
+    end
+end
+
+local function refreshGodModeUI()
+    GodToggleSettingsBtn.Text = config.godModeEnabled and ("Godmode: ON (" .. getKeyLabel("godMode") .. ")") or ("Godmode: OFF (" .. getKeyLabel("godMode") .. ")")
+    GodToggleSettingsBtn.BackgroundColor3 = config.godModeEnabled and Color3.fromRGB(45, 185, 95) or Color3.fromRGB(140, 50, 50)
+end
+
+local function toggleGodMode()
+    config.godModeEnabled = not config.godModeEnabled
+    if not config.godModeEnabled then
+        clearNoCollisions()
+    end
+    refreshGodModeUI()
+    saveConfig()
+    playSound("12221967")
+    StarterGui:SetCore("SendNotification", {
+        Title = "Godmode (" .. getKeyLabel("godMode") .. ")",
+        Text = config.godModeEnabled and "BẬT: Vật thể xuyên qua người bạn" or "TẮT: Va chạm bình thường",
+        Duration = 2.5
+    })
+end
+
+GodToggleSettingsBtn.MouseButton1Click:Connect(toggleGodMode)
+refreshGodModeUI()
+
+local function RetainPart(part)
+    if part:IsA("BasePart") and not part.Anchored and part:IsDescendantOf(Workspace) then
+        if LocalPlayer.Character and (part.Parent == LocalPlayer.Character or part:IsDescendantOf(LocalPlayer.Character)) then
+            return false
+        end
+        part.CustomPhysicalProperties = PhysicalProperties.new(0, 0, 0, 0, 0)
+        if config.godModeEnabled then
+            part.CanCollide = false
+        end
+        return true
+    end
+    return false
+end
+
+local parts = {}
+local function addPart(part)
+    if RetainPart(part) and not table.find(parts, part) then
+        table.insert(parts, part)
+        if config.godModeEnabled then
+            applyGodModeToPart(part)
+        end
+    end
+end
+
+local function removePart(part)
+    local idx = table.find(parts, part)
+    if idx then
+        table.remove(idx)
+    end
+    if activeNoCollisions[part] then
+        for _, c in ipairs(activeNoCollisions[part]) do
+            if c and c.Parent then c:Destroy() end
+        end
+        activeNoCollisions[part] = nil
+    end
+end
+
+for _, part in pairs(Workspace:GetDescendants()) do
+    addPart(part)
+end
+Workspace.DescendantAdded:Connect(addPart)
+Workspace.DescendantRemoving:Connect(removePart)
+
+local function updateToggleButtonUI()
+    local kToggle = getKeyLabel("toggle")
+    if ringPartsEnabled then
+        if mode == "tornado" then
+            ToggleButton.Text = "Tornado On (" .. kToggle .. ")"
+        elseif mode == "front" then
+            ToggleButton.Text = isLaunched and ("Shot (" .. getKeyLabel("launchMode") .. ")") or ("Front (" .. getKeyLabel("frontMode") .. ")")
+        elseif mode == "head" then
+            ToggleButton.Text = "Head (" .. getKeyLabel("headMode") .. ")"
+        elseif mode == "floor" then
+            ToggleButton.Text = "Floor Y:" .. math.floor(config.floorOffsetY * 10) / 10 .. " (" .. getKeyLabel("floorMode") .. ")"
+        elseif mode == "target" and selectedTargetPlayer then
+            ToggleButton.Text = "Target: " .. selectedTargetPlayer.Name
+        end
+        ToggleButton.BackgroundColor3 = Color3.fromRGB(50, 205, 50)
+    else
+        ToggleButton.Text = string.upper(mode) .. " Off (" .. kToggle .. ")"
+        ToggleButton.BackgroundColor3 = Color3.fromRGB(160, 82, 45)
+    end
+end
+
+local function toggleRing()
+    ringPartsEnabled = not ringPartsEnabled
+    if not ringPartsEnabled then
+        isLaunched = false
+    end
+    updateToggleButtonUI()
+    playSound("12221967")
+end
+
+-- Quản lý danh sách người chơi + ảnh đại diện
+local playerRows = {}
+
+local function refreshPlayerRowHighlights()
+    for plr, row in pairs(playerRows) do
+        local btn = row:FindFirstChild("SelectBtn")
+        if btn then
+            local active = (selectedTargetPlayer == plr and mode == "target")
+            btn.BackgroundColor3 = active and Color3.fromRGB(40, 180, 90) or Color3.fromRGB(45, 45, 62)
+        end
+    end
+end
+
+local function createPlayerRow(plr)
+    if plr == LocalPlayer or playerRows[plr] then return end
+
+    local row = Instance.new("Frame")
+    row.Name = plr.Name
+    row.Size = UDim2.new(1, 0, 0, 52)
+    row.BackgroundTransparency = 1
+    row.Parent = PlayerScroll
+
+    local btn = Instance.new("TextButton")
+    btn.Name = "SelectBtn"
+    btn.Size = UDim2.new(1, 0, 1, 0)
+    btn.BackgroundColor3 = Color3.fromRGB(45, 45, 62)
+    btn.Text = ""
+    btn.AutoButtonColor = true
+    btn.Parent = row
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 10)
+    corner.Parent = btn
+
+    local avatar = Instance.new("ImageLabel")
+    avatar.Size = UDim2.new(0, 42, 0, 42)
+    avatar.Position = UDim2.new(0, 5, 0.5, -21)
+    avatar.BackgroundColor3 = Color3.fromRGB(25, 25, 35)
+    avatar.BorderSizePixel = 0
+    avatar.Parent = btn
+
+    local avCorner = Instance.new("UICorner")
+    avCorner.CornerRadius = UDim.new(1, 0)
+    avCorner.Parent = avatar
+
+    task.spawn(function()
+        local ok, img = pcall(function()
+            return Players:GetUserThumbnailAsync(plr.UserId, Enum.ThumbnailType.AvatarThumbnail, Enum.ThumbnailSize.Size150x150)
+        end)
+        if ok and img and avatar.Parent then
+            avatar.Image = img
+        end
+    end)
+
+    local nameLabel = Instance.new("TextLabel")
+    nameLabel.Size = UDim2.new(1, -56, 1, 0)
+    nameLabel.Position = UDim2.new(0, 52, 0, 0)
+    nameLabel.BackgroundTransparency = 1
+    nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+    nameLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+    nameLabel.Font = Enum.Font.Fondamento
+    nameLabel.TextSize = 14
+    nameLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    nameLabel.Text = plr.DisplayName .. "\n@" .. plr.Name
+    nameLabel.Parent = btn
+
+    btn.MouseButton1Click:Connect(function()
+        if selectedTargetPlayer == plr and mode == "target" then
+            selectedTargetPlayer = nil
+            mode = "tornado"
+        else
+            selectedTargetPlayer = plr
+            mode = "target"
+            isLaunched = false
+            ringPartsEnabled = true
+        end
+        refreshPlayerRowHighlights()
+        updateToggleButtonUI()
+        playSound("12221967")
+    end)
+
+    playerRows[plr] = row
+end
+
+local function removePlayerRow(plr)
+    local row = playerRows[plr]
+    if row then
+        row:Destroy()
+        playerRows[plr] = nil
+    end
+    if selectedTargetPlayer == plr then
+        selectedTargetPlayer = nil
+        if mode == "target" then
+            mode = "tornado"
+            updateToggleButtonUI()
+        end
+    end
+end
+
+for _, plr in ipairs(Players:GetPlayers()) do
+    createPlayerRow(plr)
+end
+Players.PlayerAdded:Connect(createPlayerRow)
+Players.PlayerRemoving:Connect(removePlayerRow)
+
+ClearTargetBtn.MouseButton1Click:Connect(function()
+    selectedTargetPlayer = nil
+    mode = "tornado"
+    refreshPlayerRowHighlights()
+    updateToggleButtonUI()
+    playSound("12221967")
+end)
+
+-- Vòng lặp vật lý chính + giữ Z/X nâng hạ sàn nhanh
+local accTime = 0
+RunService.Heartbeat:Connect(function(dt)
+    -- Xử lý nhấn giữ nâng/hạ sàn B nhanh
+    if holdingFloorDown or holdingFloorUp then
+        local dir = (holdingFloorUp and 1 or 0) - (holdingFloorDown and 1 or 0)
+        if dir ~= 0 then
+            local nextY = math.clamp(config.floorOffsetY + (dir * FLOOR_HOLD_SPEED * dt), -120, 80)
+            local rowObj = floorRowLabels["floorOffsetY"]
+            if rowObj and rowObj.setVal then
+                rowObj.setVal(nextY, false, false)
+            else
+                config.floorOffsetY = nextY
+            end
+            updateToggleButtonUI()
+        end
+    end
+
+    if not ringPartsEnabled then return end
+    accTime += dt
+    if accTime < HEARTBEAT_INTERVAL then return end
+    local stepDt = accTime
+    accTime = 0
+
+    local myHRP = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    if not myHRP then return end
+
+    local activeCount = 0
+    local maxScanDist = math.max(config.radius, config.frontDistance + 60, config.headDistance + 60, config.floorSize + 40, 120)
+
+    if mode == "tornado" then
+        local center = myHRP.Position
+        for i = #parts, 1, -1 do
+            local part = parts[i]
+            if not part or not part.Parent then
+                table.remove(parts, i)
+            elseif not part.Anchored then
+                local pos = part.Position
+                local flatDist = (Vector3.new(pos.X, center.Y, pos.Z) - center).Magnitude
+                if flatDist <= maxScanDist then
+                    activeCount += 1
+                    if activeCount > MAX_ACTIVE_PARTS then break end
+                    if config.godModeEnabled then applyGodModeToPart(part) end
+
+                    local angle = math.atan2(pos.Z - center.Z, pos.X - center.X) + math.rad(config.rotationSpeed)
+                    local r = math.min(config.radius, flatDist)
+                    local targetPos = Vector3.new(
+                        center.X + math.cos(angle) * r,
+                        center.Y + (config.height * math.abs(math.sin((pos.Y - center.Y) / math.max(config.height, 1)))),
+                        center.Z + math.sin(angle) * r
+                    )
+                    local diff = targetPos - pos
+                    if diff.Magnitude > 0.25 then
+                        part.AssemblyLinearVelocity = diff.Unit * config.attractionStrength
+                    end
+                end
+            end
+        end
+    elseif mode == "front" then
+        if not isLaunched then
+            currentTargetPos = myHRP.Position + (myHRP.CFrame.LookVector * config.frontDistance)
+        else
+            currentTargetPos = currentTargetPos + (launchDirection * LAUNCH_SPEED * stepDt)
+        end
+
+        for i = #parts, 1, -1 do
+            local part = parts[i]
+            if not part or not part.Parent then
+                table.remove(parts, i)
+            elseif not part.Anchored then
+                local diff = currentTargetPos - part.Position
+                local dist = diff.Magnitude
+                if dist <= maxScanDist * 2 then
+                    activeCount += 1
+                    if activeCount > MAX_ACTIVE_PARTS then break end
+                    if config.godModeEnabled then applyGodModeToPart(part) end
+
+                    if dist > 1.2 then
+                        local speed = isLaunched and config.attractionStrength or math.min(config.attractionStrength, dist * 12)
+                        part.AssemblyLinearVelocity = diff.Unit * speed
+                    end
+                end
+            end
+        end
+    elseif mode == "head" then
+        local safeHeadPos = myHRP.Position + Vector3.new(0, config.headDistance, 0)
+        for i = #parts, 1, -1 do
+            local part = parts[i]
+            if not part or not part.Parent then
+                table.remove(parts, i)
+            elseif not part.Anchored then
+                local diff = safeHeadPos - part.Position
+                local dist = diff.Magnitude
+                if dist <= maxScanDist * 2 then
+                    activeCount += 1
+                    if activeCount > MAX_ACTIVE_PARTS then break end
+                    if config.godModeEnabled then applyGodModeToPart(part) end
+
+                    if dist > 1.5 then
+                        local speed = math.min(config.attractionStrength, dist * 10)
+                        part.AssemblyLinearVelocity = diff.Unit * speed
+                    end
+                end
+            end
+        end
+    elseif mode == "floor" then
+        local half = config.floorSize * 0.5
+        local baseY = myHRP.Position.Y + config.floorOffsetY
+        local centerXZ = Vector3.new(myHRP.Position.X, 0, myHRP.Position.Z)
+
+        local candidates = {}
+        for i = #parts, 1, -1 do
+            local part = parts[i]
+            if not part or not part.Parent then
+                table.remove(parts, i)
+            elseif not part.Anchored then
+                if (part.Position - myHRP.Position).Magnitude <= maxScanDist * 2 then
+                    if config.godModeEnabled then applyGodModeToPart(part) end
+                    table.insert(candidates, part)
+                    if #candidates >= MAX_ACTIVE_PARTS then break end
+                end
+            end
+        end
+
+        local total = #candidates
+        if total > 0 then
+            local cols = math.max(1, math.ceil(math.sqrt(total)))
+            local rows = math.max(1, math.ceil(total / cols))
+            local stepX = (cols > 1) and (config.floorSize / (cols - 1)) or 0
+            local stepZ = (rows > 1) and (config.floorSize / (rows - 1)) or 0
+
+            for idx, part in ipairs(candidates) do
+                local col = (idx - 1) % cols
+                local row = math.floor((idx - 1) / cols)
+                local targetX = centerXZ.X - half + (col * stepX)
+                local targetZ = centerXZ.Z - half + (row * stepZ)
+                local halfHeight = part.Size.Y * 0.5
+                local slotPos = Vector3.new(targetX, baseY - halfHeight, targetZ)
+
+                local diff = slotPos - part.Position
+                local dist = diff.Magnitude
+                if dist > 0.35 then
+                    local lockSpeed = math.min(config.attractionStrength * 2, math.max(35, dist * 18))
+                    part.AssemblyLinearVelocity = diff.Unit * lockSpeed
+                else
+                    part.AssemblyLinearVelocity = Vector3.zero
+                end
+            end
+        end
+    elseif mode == "target" and selectedTargetPlayer then
+        local targetHRP = selectedTargetPlayer.Character and selectedTargetPlayer.Character:FindFirstChild("HumanoidRootPart")
+        if targetHRP then
+            for i = #parts, 1, -1 do
+                local part = parts[i]
+                if not part or not part.Parent then
+                    table.remove(parts, i)
+                elseif not part.Anchored then
+                    local diff = targetHRP.Position - part.Position
+                    if diff.Magnitude <= maxScanDist * 3 and diff.Magnitude > 1 then
+                        activeCount += 1
+                        if activeCount > MAX_ACTIVE_PARTS then break end
+                        if config.godModeEnabled then applyGodModeToPart(part) end
+                        part.AssemblyLinearVelocity = diff.Unit * config.attractionStrength
+                    end
+                end
+            end
+        end
+    end
+end)
+
+ToggleButton.MouseButton1Click:Connect(toggleRing)
+
+-- Remap + Hotkeys (Hold Z/X + Toggle N)
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+
+    if listeningAction then
+        if input.KeyCode == Enum.KeyCode.Escape then
+            listeningAction = nil
+            refreshKeybindButtons()
+            return
+        end
+        local keyName = string.upper(input.KeyCode.Name)
+        config.keybinds[listeningAction] = keyName
+        saveConfig()
+        listeningAction = nil
+        refreshKeybindButtons()
+        refreshGodModeUI()
+        updateToggleButtonUI()
+        playSound("12221967")
+        return
+    end
+
+    if gameProcessed then return end
+
+    local pressedKey = string.upper(input.KeyCode.Name)
+
+    if pressedKey == getKeyLabel("toggle") then
+        toggleRing()
+    elseif pressedKey == getKeyLabel("godMode") then
+        toggleGodMode()
+    elseif pressedKey == getKeyLabel("radiusDown") then
+        config.radius = math.max(0, config.radius - 10)
+        if displayLabels["Radius"] then
+            displayLabels["Radius"].Text = "Radius: " .. config.radius
+        end
+        playSound("12221967")
+        saveConfig()
+    elseif pressedKey == getKeyLabel("radiusUp") then
+        config.radius = math.min(10000, config.radius + 10)
+        if displayLabels["Radius"] then
+            displayLabels["Radius"].Text = "Radius: " .. config.radius
+        end
+        playSound("12221967")
+        saveConfig()
+    elseif pressedKey == getKeyLabel("frontMode") then
+        mode = (mode == "front") and "tornado" or "front"
+        isLaunched = false
+        refreshPlayerRowHighlights()
+        updateToggleButtonUI()
+        playSound("12221967")
+        StarterGui:SetCore("SendNotification", {
+            Title = "Mode (" .. pressedKey .. ")",
+            Text = (mode == "front") and ("Hút trước mặt (Dist H: " .. config.frontDistance .. ")") or "Lốc xoáy (Tornado)",
+            Duration = 3
+        })
+    elseif pressedKey == getKeyLabel("headMode") then
+        mode = (mode == "head") and "tornado" or "head"
+        isLaunched = false
+        refreshPlayerRowHighlights()
+        updateToggleButtonUI()
+        playSound("12221967")
+        StarterGui:SetCore("SendNotification", {
+            Title = "Mode (" .. pressedKey .. ")",
+            Text = (mode == "head") and ("Hút trên đầu an toàn (Dist G: " .. config.headDistance .. ")") or "Lốc xoáy (Tornado)",
+            Duration = 3
+        })
+    elseif pressedKey == getKeyLabel("floorMode") then
+        mode = (mode == "floor") and "tornado" or "floor"
+        isLaunched = false
+        ringPartsEnabled = true
+        refreshPlayerRowHighlights()
+        updateToggleButtonUI()
+        playSound("12221967")
+        StarterGui:SetCore("SendNotification", {
+            Title = "Mode (" .. pressedKey .. ")",
+            Text = (mode == "floor") and ("Sàn vuông Y:" .. config.floorOffsetY .. " (Giữ " .. getKeyLabel("floorDown") .. "/" .. getKeyLabel("floorUp") .. ")") or "Lốc xoáy (Tornado)",
+            Duration = 3
+        })
+    elseif pressedKey == getKeyLabel("floorDown") then
+        holdingFloorDown = true
+    elseif pressedKey == getKeyLabel("floorUp") then
+        holdingFloorUp = true
+    elseif pressedKey == getKeyLabel("launchMode") then
+        if mode == "front" and ringPartsEnabled then
+            local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                isLaunched = not isLaunched
+                launchDirection = hrp.CFrame.LookVector
+                currentTargetPos = hrp.Position + (launchDirection * config.frontDistance)
+                updateToggleButtonUI()
+                playSound("12221967")
+            end
+        end
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+    local releasedKey = string.upper(input.KeyCode.Name)
+    if releasedKey == getKeyLabel("floorDown") then
+        holdingFloorDown = false
+        saveConfig()
+    elseif releasedKey == getKeyLabel("floorUp") then
+        holdingFloorUp = false
+        saveConfig()
+    end
+end)
+
+-- Notifications
+local userId = Players:GetUserIdFromNameAsync("Robloxlukasgames")
+local thumbType = Enum.ThumbnailType.HeadShot
+local thumbSize = Enum.ThumbnailSize.Size420x420
+local content = Players:GetUserThumbnailAsync(userId, thumbType, thumbSize)
+
+StarterGui:SetCore("SendNotification", {
+    Title = "Tomato V6+",
+    Text = string.format(
+        "%s: On/Off | %s: God | %s/%s: Rad | %s: Front | %s: Head | %s: Floor (Hold %s/%s)",
+        getKeyLabel("toggle"), getKeyLabel("godMode"), getKeyLabel("radiusDown"), getKeyLabel("radiusUp"),
+        getKeyLabel("frontMode"), getKeyLabel("headMode"), getKeyLabel("floorMode"),
+        getKeyLabel("floorDown"), getKeyLabel("floorUp")
+    ),
+    Icon = content,
+    Duration = 6
 })
-local spin_t = 0
-local spin_conn = v3.RenderStepped:Connect(function(dt)
-	spin_t = spin_t + dt
-	spinner.Rotation = spin_t * 400
+
+-- Rainbow Background & Title
+local hue = 0
+RunService.Heartbeat:Connect(function()
+    hue = (hue + 0.01) % 1
+    MainFrame.BackgroundColor3 = Color3.fromHSV(hue, 1, 1)
+    Title.TextColor3 = Color3.fromHSV((hue + 0.3) % 1, 1, 1)
 end)
 
-local loading_text = Instance.new("TextLabel", loading_sg)
-loading_text.Size = UDim2.new(0, 200, 0, 20)
-loading_text.Position = UDim2.new(0.5, -100, 0.5, 25)
-loading_text.BackgroundTransparency = 1
-loading_text.Text = "LOADING..."
-loading_text.TextColor3 = Color3.fromRGB(200, 200, 200)
-loading_text.Font = Enum.Font.GothamMedium
-loading_text.TextSize = 12
-
-local x9 = { c1 = 0.15, c2 = 0.05, c3 = 0.01, c4 = 0.2, c5 = 0.6, c6 = 0.8, c7 = 0.1, c8 = 0.25 }
-local ANTI_SLEEP = Vector3.new(0, 0.01, 0)
--- Testers opt in to another branch by setting _GRAVITY_BRANCH before running the
--- loader. Read once, so the next plain run goes back to main. The default stays
--- "main" on every branch, which keeps merging beta from redirecting players.
-local BRANCH = getgenv()._GRAVITY_BRANCH
-getgenv()._GRAVITY_BRANCH = nil
-if type(BRANCH) ~= "string" or not BRANCH:match("^[%w_%-]+$") then BRANCH = "main" end
-local BASE_URL = "https://raw.githubusercontent.com/Project-Ptolemy/Project-Gravity-02/" .. BRANCH .. "/"
-
-local function pause(seconds)
-	if task and task.wait then task.wait(seconds) end
+-- Extra Buttons
+local function makeExtraBtn(name, posX, color, text, callback)
+    local b = Instance.new("TextButton")
+    b.Parent = MainFrame
+    b.Name = name
+    b.BackgroundColor3 = color
+    b.BorderSizePixel = 1
+    b.BorderColor3 = Color3.fromRGB(17, 17, 17)
+    b.Position = UDim2.new(posX, 0, 1, 0)
+    b.Size = UDim2.new(0.08, 0, 0.1, 0)
+    b.Font = Enum.Font.Legacy
+    b.TextColor3 = Color3.fromRGB(242, 243, 243)
+    b.Text = text
+    b.TextScaled = true
+    b.TextWrapped = true
+    b.MouseButton1Click:Connect(callback)
 end
 
--- One attempt. Returns the body, or nil, a reason and whether the file is missing.
-local function fetch_once(url)
-	-- Some executors return an error page as the body instead of throwing.
-	local function check(body)
-		if type(body) ~= "string" or body == "" then return nil, "Empty response" end
-		local status = body:match("^(%d%d%d): ")
-		if status then return nil, body:sub(1, 80), status == "404" end
-		return body
-	end
-	local fetch_url = url .. "?cb=" .. tostring(math.random(1000000, 9999999))
-	local ok, result = pcall(function() return game:HttpGet(fetch_url) end)
-	local body, reason, missing
-	if ok then body, reason, missing = check(result)
-	else reason, missing = tostring(result), tostring(result):find("404", 1, true) ~= nil end
-	if body or missing then return body, reason, missing end
-	local req = (type(request) == "function" and request) or (type(http) == "table" and http.request) or (type(syn) == "table" and syn.request)
-	if req then
-		local sent, response = pcall(req, { Url = fetch_url, Method = "GET" })
-		if sent and type(response) == "table" then
-			local status = tonumber(response.StatusCode)
-			if status and (status < 200 or status > 299) then return nil, "HTTP " .. status, status == 404 end
-			return check(response.Body)
-		end
-	end
-	return nil, reason
-end
-
--- A dropped connection or a rate limit usually clears within a second or two, and
--- one failed file used to cost the whole session. A missing file is not retried.
-local RETRY_WAITS = { 0.5, 1.5 }
-local function safe_http_get(url)
-	local body, reason, missing
-	for attempt = 1, #RETRY_WAITS + 1 do
-		body, reason, missing = fetch_once(url)
-		if body or missing or getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then break end
-		if RETRY_WAITS[attempt] then pause(RETRY_WAITS[attempt]) end
-	end
-	return body, reason
-end
-
--- The loading screen is gone by the time anyone wonders what happened, and warn
--- only reaches the console.
-local function announce_failure(text)
-	pcall(function()
-		v5:SetCore("SendNotification", { Title = "Project Gravity could not start", Text = text, Duration = 8 })
-	end)
-end
-
-local function load_module(path)
-	if getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then return nil end
-	local code, reason = safe_http_get(BASE_URL .. path)
-	if getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then return nil end
-	if code then
-		local compiled, func, err = pcall(loadstring, code, path)
-		if compiled and type(func) == "function" then
-			local ran, result = pcall(func)
-			if getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then return nil end
-			if ran then return result end
-			warn("Error loading module " .. path .. ": " .. tostring(result))
-			return nil
-		end
-		warn("Syntax error in module " .. path .. ": " .. tostring(compiled and err or func))
-		return nil
-	end
-	warn("Failed to download module: " .. path .. " (" .. tostring(reason) .. ")")
-	return nil
-end
-
-loading_text.Text = "LOADING SETTINGS"
-local config = load_module("config.lua")
-local plugin_controls = load_module("PluginControls.lua")
-local custom_shapes = load_module("CustomShapes.lua")
--- Only the selectors read this, so a failed download costs the headings, not the session.
-local shape_categories = load_module("ShapeCategories.lua")
-if type(shape_categories) ~= "table" or type(shape_categories.group) ~= "function" then shape_categories = nil end
--- load_module returns nil on a failed download or a syntax error, and this is
--- above the init pcall, so a bare config.x1 threw with the loading spinner still
--- on screen and its RenderStepped still connected -- no message, no way to clear
--- it, and _GRAVITY_DESTROY not yet set for a re-execution to clean up.
-if type(config) ~= "table" or type(config.x1) ~= "table" or type(config.x2) ~= "table"
-	or type(plugin_controls) ~= "table" or type(plugin_controls.defaults) ~= "function"
-	or type(custom_shapes) ~= "table" or type(custom_shapes.validate_module) ~= "function"
-	or type(custom_shapes.create) ~= "function" or type(custom_shapes.normalize_source) ~= "function" then
-	if spin_conn then
-		pcall(function() spin_conn:Disconnect() end)
-	end
-	if loading_sg then
-		pcall(function() loading_sg:Destroy() end)
-	end
-	warn("Project Gravity: could not load configuration or shape support -- aborting.")
-	if getgenv()._GRAVITY_SESSION_ID == SESSION_ID then announce_failure("A file did not download. Check your connection, then run it again.") end
-	return
-end
-local x1 = config.x1
-local x2 = config.x2
-x1.S = x2
-
-local local_shapes, loaded_shapes = {}, {}
-local function compile_shape(code, name)
-	if getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then return nil, "Session has ended" end
-	local source, reason = custom_shapes.normalize_source(code)
-	if not source then return nil, reason end
-	local compiled, chunk, err = pcall(loadstring, source, "Shape: " .. name)
-	if not compiled or type(chunk) ~= "function" then
-		return nil, "Lua syntax error: " .. tostring(compiled and err or chunk)
-	end
-	local ran, shape = pcall(chunk)
-	if not ran then return nil, tostring(shape) end
-	local valid, reason = custom_shapes.validate_module(shape)
-	if not valid then return nil, reason end
-	return shape
-end
-
--- Reading existing plugins does not require permission to create directories.
--- Validate and cache each module once, including overrides of shipped shapes.
-if type(listfiles) == "function" and type(readfile) == "function" then
-	if type(isfolder) == "function" and type(makefolder) == "function" then
-		local checked, exists = pcall(isfolder, "GravityShapes")
-		if checked and exists == false then pcall(makefolder, "GravityShapes") end
-	end
-	local listed, files = pcall(listfiles, "GravityShapes")
-	if listed and type(files) == "table" then
-		local candidates, names = {}, {}
-		for name in pairs(x2) do names[name:lower()] = name end
-		for _, file in pairs(files) do
-			if type(file) == "string" and (file:lower():match("%.lua$") or file:lower():match("%.txt$")) then
-				candidates[#candidates + 1] = file
-			end
-		end
-		table.sort(candidates) -- stable precedence for duplicate filenames
-		for _, file in ipairs(candidates) do
-			if getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then break end
-			local name = file:match("([^/\\]+)%.[^%.]+$")
-			if name and not loaded_shapes[name] and (not names[name:lower()] or names[name:lower()] == name) then
-				local read_ok, source = pcall(readfile, file)
-				local shape, reason
-				if read_ok then shape, reason = compile_shape(source, name) else reason = source end
-				if getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then break end
-				if shape then
-					local block = x2[name] or {}
-					-- An override owns its declared controls, even when a shipped
-					-- control with the same key used a different type or default.
-					for key, value in pairs(plugin_controls.defaults(shape.Controls)) do block[key] = value end
-					x2[name] = block
-					local_shapes[name], loaded_shapes[name], names[name:lower()] = file, shape, name
-				else
-					warn("Project Gravity: local shape '" .. name .. "' was skipped: " .. tostring(reason))
-				end
-			end
-		end
-	end
-end
-
--- Copied all the way down, not one level: x1.Keybinds.Shapes is a table inside a
--- table, and a shallow copy would hand the snapshot the *same* table the user
--- then edits, so "Reset All Settings" would restore the defaults onto itself and
--- leave every shape hotkey in place.
-local function copy_table(t)
-	local res = {}
-	for k, v in pairs(t) do
-		if typeof(v) == "table" then
-			res[k] = copy_table(v)
-		else
-			res[k] = v
-		end
-	end
-	return res
-end
-
-local function restore_table(target, source)
-	for key in pairs(target) do if source[key] == nil then target[key] = nil end end
-	for key, value in pairs(source) do
-		if typeof(value) == "table" then
-			if typeof(target[key]) ~= "table" then target[key] = {} end
-			restore_table(target[key], value)
-		else target[key] = value end
-	end
-end
-
--- Forward-declared so reset_config below can reach x4 at call time. The table
--- itself is built further down, once every field it carries exists.
-local context
-
-local default_x1 = {}
-for k, v in pairs(x1) do
-	-- S is x2 under another name and Targets holds live Players; reset_config
-	-- skips both, so snapshotting them is pure work.
-	if k ~= "S" and k ~= "Targets" then
-		if typeof(v) == "table" then
-			default_x1[k] = copy_table(v)
-		else
-			default_x1[k] = v
-		end
-	end
-end
-local default_x2 = {}
-for mk, mv in pairs(x2) do
-	default_x2[mk] = {}
-	for sk, sv in pairs(mv) do
-		default_x2[mk][sk] = sv
-	end
-end
-
--- One shape back to its defaults. The block is changed in place: Part Control
--- assignments hold a reference to it. Modules registered after the snapshot above
--- keep their own control defaults.
-local function reset_shape(name)
-	local block = x2[name]
-	if not block then return false end
-	local defaults = default_x2[name]
-	if not defaults then
-		local mod = context and context.loaded_shapes and context.loaded_shapes[name]
-		if type(mod) ~= "table" or type(mod.Controls) ~= "table" then return false end
-		defaults = plugin_controls.defaults(mod.Controls)
-	end
-	restore_table(block, defaults)
-	return true
-end
-
--- Restores the defaults, then hands the three settings that own live state to the
--- code that owns them. The generic loop cannot know that Disabled has to go through
--- x4.apply_disabled (System.lua:1061 calls that "the one entry point"), that a k6
--- change has to arm the shape transition, or that the Perf_* flags describe things
--- already done to the game. Assigning them directly left the flag saying one thing
--- and the world doing another.
---
--- context.x4 / x5 are read at call time, not captured: reset_config is built before
--- either exists.
-local function reset_config()
-	local was_disabled = x1.Disabled
-	local was_shape = x1.k6
-
-	for k, v in pairs(default_x1) do
-		if k ~= "S" and k ~= "Targets" then
-			if typeof(v) == "table" then
-				if typeof(x1[k]) ~= "table" then x1[k] = {} end
-				restore_table(x1[k], v)
-			else
-				x1[k] = v
-			end
-		end
-	end
-	for name in pairs(default_x2) do
-		-- A shipped shape whose settings block was removed at runtime.
-		if not x2[name] then x2[name] = {} end
-	end
-	for name in pairs(x2) do reset_shape(name) end
-	x1.S = x2
-
-	local x4 = context and context.x4
-	-- Disabled: route the transition rather than the flag. apply_disabled re-seats
-	-- every claimed part; skipping it left them holding a whole fall's worth of
-	-- stale smoothing terms, which is the re-seat fling System.lua:1052 describes.
-	if x4 and x4.apply_disabled and was_disabled ~= x1.Disabled then
-		local target = x1.Disabled
-		x1.Disabled = was_disabled
-		pcall(x4.apply_disabled, target)
-	end
-	-- k6: switch_shape owns d.trans_vl, which System.lua:1140 notes cannot be
-	-- derived after the fact because it needs the velocity from before the switch.
-	-- Without it every part jumps between velocity fields in a single frame.
-	if x4 and x4.switch_shape and was_shape ~= x1.k6 then
-		local target = x1.k6
-		x1.k6 = was_shape
-		pcall(x4.switch_shape, target, false)
-	end
-end
-
-local serialization = load_module("math/serialization.lua")
--- Same reasoning as config.lua above: this is the other hard dependency fetched
--- outside the init pcall, and settings cannot round-trip without it.
-if not serialization or type(serialization.sanitize) ~= "function" or type(serialization.desanitize) ~= "function" then
-	if spin_conn then
-		pcall(function() spin_conn:Disconnect() end)
-	end
-	if loading_sg then
-		pcall(function() loading_sg:Destroy() end)
-	end
-	warn("Project Gravity: could not load math/serialization.lua -- aborting.")
-	if getgenv()._GRAVITY_SESSION_ID == SESSION_ID then announce_failure("A file did not download. Check your connection, then run it again.") end
-	return
-end
-local sanitize = serialization.sanitize
-local desanitize = serialization.desanitize
-
-local function read_saved(path)
-	if type(isfile) ~= "function" or type(readfile) ~= "function" then return nil end
-	local ok, value = pcall(function()
-		if not isfile(path) then return nil end
-		return HttpService:JSONDecode(readfile(path))
-	end)
-	if ok and type(value) == "table" then return value end
-	if not ok then warn("Project Gravity: could not read " .. path .. ": " .. tostring(value)) end
-end
-
-local function finite(value)
-	return type(value) == "number" and value == value and value > -math.huge and value < math.huge
-end
-
-local function restore_saved(target, saved)
-	for key, value in pairs(saved) do
-		local current, kind = target[key], typeof(value)
-		if typeof(current) == kind then
-			if kind == "table" then
-				restore_saved(current, value)
-			elseif kind == "number" then
-				-- Unlimited force is intentional; other nonfinite saved numbers must
-				-- not reach control arithmetic or the physics solver.
-				if finite(value) or value == current then target[key] = value end
-			elseif kind == "Vector3" then
-				if finite(value.X) and finite(value.Y) and finite(value.Z) then target[key] = value end
-			elseif kind == "Color3" then
-				if finite(value.R) and finite(value.G) and finite(value.B) then target[key] = value end
-			elseif kind == "string" or kind == "boolean" then target[key] = value end
-		end
-	end
-end
-
-local favorites = {}
-local function save_favs()
-	if writefile then
-		pcall(function()
-			writefile("GravityFavorites.json", HttpService:JSONEncode(favorites))
-		end)
-	end
-end
-local function load_favs()
-	for name, value in pairs(read_saved("GravityFavorites.json") or {}) do
-		if type(name) == "string" and type(value) == "boolean" then favorites[name] = value end
-	end
-end
-load_favs()
-
--- File access for optional modules, with the same checks the settings get.
-local storage = { read = function(path)
-	local saved = read_saved(path)
-	local ok, value = pcall(desanitize, saved or {})
-	return saved and ok and value or nil
-end }
-function storage.encode(value)
-	local ok, text = pcall(function() return HttpService:JSONEncode(sanitize(value)) end)
-	return ok and text or nil
-end
-function storage.decode(text)
-	local ok, value = pcall(function() return desanitize(HttpService:JSONDecode(text)) end)
-	return ok and value or nil
-end
-function storage.write(path, value)
-	local text = type(writefile) == "function" and storage.encode(value)
-	return text and pcall(writefile, path, text) or false
-end
-
-local save_pending = false
-local function save_settings()
-	if not writefile then
-		return
-	end
-	if save_pending then return end
-	save_pending = true
-	task.delay(0.5, function()
-		save_pending = false
-		if getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then return end
-		local success, json = pcall(function()
-			local preferences = {}
-			for key, value in pairs(x1) do
-				-- Exclude aliases and live session state before traversing tables.
-				if key ~= "S" and key ~= "Targets" and key ~= "TgtActive"
-					and key ~= "IsLaunching" and key ~= "Paused" then preferences[key] = value end
-			end
-			return HttpService:JSONEncode({ x1 = sanitize(preferences), x2 = sanitize(x2) })
-		end)
-		if success then
-			pcall(function()
-				writefile("GravitySettings_Auto.json", json)
-			end)
-		else
-			-- Silence here meant settings stopped persisting with no way to tell.
-			warn("Project Gravity: could not encode settings -- not saved. " .. tostring(json))
-		end
-	end)
-end
-
-local function load_settings()
-	local data = read_saved("GravitySettings_Auto.json")
-	if not data then return end
-	local ok, cx1, cx2 = pcall(function()
-		return desanitize(type(data.x1) == "table" and data.x1 or {}),
-			desanitize(type(data.x2) == "table" and data.x2 or {})
-	end)
-	if not ok then warn("Project Gravity: saved settings are invalid; using defaults."); return end
-	cx1.S, cx1.Targets, cx1.TgtActive, cx1.IsLaunching, cx1.Paused = nil, nil, nil, nil, nil
-	-- These are user-defined collections; preserve valid entries beyond defaults.
-	if type(cx1.k5) == "table" then
-		table.clear(x1.k5)
-		for _, tag in ipairs(cx1.k5) do if type(tag) == "string" then x1.k5[#x1.k5 + 1] = tag end end
-		cx1.k5 = nil
-	end
-	if type(cx1.Keybinds) == "table" and type(cx1.Keybinds.Shapes) == "table" then
-		for name, key in pairs(cx1.Keybinds.Shapes) do
-			if type(name) == "string" and type(key) == "string" then x1.Keybinds.Shapes[name] = key end
-		end
-		cx1.Keybinds.Shapes = nil
-	end
-	restore_saved(x1, cx1)
-	restore_saved(x2, cx2)
-end
-load_settings()
-
--- A settings file can name a shape that no longer ships -- Deflect was folded
--- into Cursed Technique Red -- and nothing downstream catches that. switch_shape
--- checks x2 (System.lua), but only for an explicit switch; the startup path calls
--- get_shape(x1.k6) directly, which warns, returns nil, and leaves shape_f2 nil.
--- Every claimed part then falls through to ANTI_SLEEP, so the script grabs the
--- map and does nothing with it, with only a warn to explain why. Falling back to
--- the default costs one lookup and turns that into a working panel.
-if not x2[x1.k6] then
-	x1.k6 = default_x1.k6
-end
-
-if setfpscap then
-	pcall(function()
-		setfpscap(x1.FPSCap or 60)
-	end)
-end
-
-local function fetch_shape(name)
-	if local_shapes[name] then
-		local read_ok, code = pcall(readfile, local_shapes[name])
-		if read_ok then return compile_shape(code, name) end
-		return nil, "Failed to read local shape file: " .. tostring(code)
-	end
-	local code, reason = safe_http_get(BASE_URL .. "shapes/" .. HttpService:UrlEncode(name) .. ".lua")
-	if code then return compile_shape(code, name) end
-	return nil, reason or "HTTP request failed"
-end
-
--- The physics loop asks for the current shape every frame and the preloader asks
--- for all of them, so one name can be wanted several times at once. The first caller
--- downloads it and the others wait: two copies of a module would each hold their own
--- state. A failure is not asked for again until its wait has passed, which doubles
--- each time. Pass retry for a deliberate request, such as a click on the shape.
-local loading_shapes, shape_failures = {}, {}
-local function get_shape(name, retry)
-	if getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then return nil end
-	if type(name) ~= "string" or not x2[name] then return nil end
-	if loaded_shapes[name] then return loaded_shapes[name] end
-	if loading_shapes[name] then
-		local deadline = os.clock() + 30
-		while loading_shapes[name] and os.clock() < deadline do
-			if getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID or not (task and task.wait) then return nil end
-			task.wait()
-		end
-		return loaded_shapes[name]
-	end
-	local failure = shape_failures[name]
-	if failure and not retry and os.clock() < failure.next then return nil end
-	loading_shapes[name] = true
-	local ran, shape, reason = pcall(fetch_shape, name)
-	loading_shapes[name] = nil
-	if not ran then shape, reason = nil, shape end
-	if getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then return nil end
-	if loaded_shapes[name] then return loaded_shapes[name] end -- imported meanwhile
-	if shape then
-		loaded_shapes[name], shape_failures[name] = shape, nil
-		-- The panel was built without this shape's settings; it has them now.
-		if failure and name == x1.k6 and context and context.x5 and context.x5.up and task and task.defer then
-			task.defer(function() if context.x5 and context.x5.up then pcall(context.x5.up) end end)
-		end
-		return shape
-	end
-	local delay = failure and math.min(failure.delay * 2, 60) or 5
-	shape_failures[name] = { delay = delay, next = os.clock() + delay }
-	warn("Failed to load shape: " .. name .. " Error: " .. tostring(reason))
-	return nil
-end
-
-local x6 = {
-	b = nil,
-	c = {},
-	a = setmetatable({}, {__mode = "k"}),
-	o = false,
-	d = false,
-	p = 0,
-	f = 0,
-	n = 0,
-	pi_targets = {},
-	pi_timer = 0,
-	ex_nodes = {},
-	ex_timer = 0,
-	esp_timer = 0,
-	claim_queue = {},
-	active_array = {},
-	run_connections = {},
-	pre = {},
-	pre_buffer = table.create(200),
-	sculptor_selected = setmetatable({}, {__mode = "k"}),
-	sculptor_dragging = false,
-	sculptor_drag_start = nil,
-	sculptor_box_start = nil,
-	sculptor_box = nil,
-	sculptor_highlights = setmetatable({}, {__mode = "k"}),
-	sculptor_preset_ui = nil,
-	pc_selected = setmetatable({}, {__mode = "k"}),
-	pc_highlights = setmetatable({}, {__mode = "k"}),
-	pc_offsets = setmetatable({}, {__mode = "k"}),
-	pc_mods = {},
-	transition_time = 0,
-	transition_dur = 2,
-	f1_connections = {},
-}
-
-loading_text.Text = "LOADING SHAPES"
-get_shape(x1.k6)
-
-coroutine.wrap(function()
-	-- Favourites, then the open tab, then the rest: the shapes most likely to be
-	-- picked next are ready first instead of in table order.
-	local wanted, rank = {}, {}
-	for name in pairs(x2) do
-		wanted[#wanted + 1] = name
-		local filed = shape_categories and shape_categories.category(name)
-		rank[name] = favorites[name] and 1 or (filed == x1.ShapeCategory and 2) or 3
-	end
-	table.sort(wanted, function(a, b)
-		if rank[a] ~= rank[b] then return rank[a] < rank[b] end
-		return a < b
-	end)
-	-- A few at a time: one by one, the last shape was ready half a minute in.
-	local position = 0
-	local function worker()
-		while true do
-			-- Stop if the session was torn down or superseded while waiting. This
-			-- easily outlives a re-execution, and anything it loaded afterwards
-			-- would never be cleaned up.
-			if x6.torn_down or getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then return end
-			position = position + 1
-			local name = wanted[position]
-			if not name then return end
-			if not loaded_shapes[name] then
-				pcall(get_shape, name)
-				pause(0.05)
-			end
-		end
-	end
-	for _ = 1, 4 do coroutine.wrap(worker)() end
-end)()
-
--- One motion vocabulary for the whole interface. Every tween in UI.lua and
--- UI_elements.lua pulls from here, so "how does a hover feel" is answered in one
--- place instead of by whichever TweenInfo happened to get pasted at the call
--- site -- which is how the same hover ended up at 0.2s in one file and 0.15s in
--- another, and how a dozen calls ended up on bare TweenInfo.new(t) (Quad/Out by
--- Roblox default) that reads sluggish next to a deliberate curve.
---
--- The scale is intentionally coarse. Interactions that should feel instant
--- (hover, press) sit under 0.12s, because past roughly 0.15s a pointer response
--- stops reading as feedback and starts reading as lag. Structural motion
--- (windows, panels) is slower because it is telling you where something came
--- from. Anything that moves a large distance gets Quint/Out, which covers most
--- of the ground early and settles softly; anything that should feel physical
--- gets Back, which overshoots slightly.
-local ANIM = {
-	-- Pointer feedback. Fast enough to feel attached to the cursor.
-	HOVER = TweenInfo.new(0.11, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-	-- Press is faster than release: the push should feel immediate, the return
-	-- can relax. Asymmetry here is what makes a button feel clicky.
-	PRESS = TweenInfo.new(0.06, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-	RELEASE = TweenInfo.new(0.16, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
-	-- A toggle knob is a physical object; Back sells the travel.
-	TOGGLE = TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
-	-- Colour has no momentum, so easing it with a curve that overshoots looks
-	-- wrong. Plain and quick.
-	TINT = TweenInfo.new(0.13, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-	-- Follows the cursor during a drag, so it has to be nearly immediate or the
-	-- knob lags behind the pointer.
-	SLIDE = TweenInfo.new(0.07, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-	-- Structural motion.
-	OPEN = TweenInfo.new(0.34, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
-	OPEN_POP = TweenInfo.new(0.42, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
-	CLOSE = TweenInfo.new(0.19, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
-	CLOSE_POP = TweenInfo.new(0.19, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
-	-- Panel collapse choreography.
-	ROLL = TweenInfo.new(0.32, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
-	FOLD = TweenInfo.new(0.36, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
-	UNFOLD = TweenInfo.new(0.42, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
-	-- Setting-driven rescale: no character wanted, just get there.
-	RESCALE = TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-}
-
-context = {
-	session_id = SESSION_ID,
-	v1 = v1,
-	v2 = v2,
-	v3 = v3,
-	v4 = v4,
-	v5 = v5,
-	v6 = v6,
-	v7 = v7,
-	v8 = v8,
-	v9 = v9,
-	x1 = x1,
-	x2 = x2,
-	x6 = x6,
-	x9 = x9,
-	favorites = favorites,
-	save_favs = save_favs,
-	save_settings = save_settings,
-	get_shape = get_shape,
-	plugin_controls = plugin_controls,
-	shape_categories = shape_categories,
-	local_shapes = local_shapes,
-	loaded_shapes = loaded_shapes,
-	load_module = load_module,
-	is_mobile = is_mobile,
-	SUB_DIR = SUB_DIR,
-	reset_config = reset_config,
-	reset_shape = reset_shape,
-	storage = storage,
-	ANIM = ANIM,
-}
-
-local function destroy()
-	if x6.destroying then return end
-	x6.destroying = true
-	x6.o, x6.d = false, false
-	x1.IsLaunching = false
-	-- Read by the preload coroutine below, which task.waits its way through every
-	-- shape and cannot otherwise be stopped: without this it keeps fetching and
-	-- writing into loaded_shapes after teardown, and anything it adds after the
-	-- cleanup sweep further down is never cleaned up at all.
-	x6.torn_down = true
-	if x6.vehicle_slots then x6.vehicle_slots.stop() end
-	x6.vehicle_folder, x6.vehicle_slots = nil, nil
-	if context.x8 and context.x8.unbind_all then pcall(context.x8.unbind_all) end
-	if context.x4 and context.x4.restore_environment then pcall(context.x4.restore_environment) end
-	if context.x5 and context.x5.restore_perf then pcall(context.x5.restore_perf) end
-	if x6.mobile_cleanup then pcall(x6.mobile_cleanup) end
-	if spin_conn then
-		pcall(function() spin_conn:Disconnect() end)
-		spin_conn = nil
-	end
-	if loading_sg then
-		pcall(function() loading_sg:Destroy() end)
-		loading_sg = nil
-	end
-	for i = #x6.c, 1, -1 do
-		pcall(function() x6.c[i]:Disconnect() end)
-		x6.c[i] = nil
-	end
-	for i = #x6.run_connections, 1, -1 do
-		pcall(function() x6.run_connections[i]:Disconnect() end)
-		x6.run_connections[i] = nil
-	end
-	-- The third list. f1() disconnects the previous generation on every rebuild, so
-	-- this is bounded at one per session -- but that last one is a live Heartbeat
-	-- holding the whole f1 closure, and nothing here was releasing it.
-	if x6.f1_connections then
-		for i = #x6.f1_connections, 1, -1 do
-			pcall(function() x6.f1_connections[i]:Disconnect() end)
-			x6.f1_connections[i] = nil
-		end
-	end
-	-- SelectionBoxes the sculptor parented onto world parts. No shape owns them
-	-- (Sculptor has no cleanup) so the sweep below cannot reach them, and the next
-	-- session starts with a fresh table that has no record of them -- so if they
-	-- are not destroyed here they are in the world permanently.
-	if x6.sculptor_clear then
-		pcall(x6.sculptor_clear)
-	elseif x6.sculptor_highlights then
-		for _, hl in pairs(x6.sculptor_highlights) do
-			pcall(function() hl:Destroy() end)
-		end
-		table.clear(x6.sculptor_highlights)
-	end
-	-- Overrides first: pc_clear only drops the selection, so without this the
-	-- parts keep pc_mode/pc_mod pointing at a module that is about to be torn
-	-- down. Releasing walks x6.a, so it also catches parts that were assigned
-	-- and then deselected.
-	if x6.pc_release_all then
-		pcall(x6.pc_release_all)
-	end
-	-- The formation preview's ghost markers. They live in a Folder inside the core's
-	-- AS holder, which the sweep further down destroys anyway -- but that makes their
-	-- removal incidental to something else, and this path runs on re-execution, where
-	-- anything left behind is left behind permanently.
-	if x6.preview_clear then
-		pcall(x6.preview_clear)
-	end
-	if x6.pc_clear then
-		pcall(x6.pc_clear)
-	elseif x6.pc_highlights then
-		for _, hl in pairs(x6.pc_highlights) do
-			pcall(function() hl:Destroy() end)
-		end
-		table.clear(x6.pc_highlights)
-	end
-	if x6.sculptor_selected then
-		table.clear(x6.sculptor_selected)
-	end
-	if x6.pc_selected then
-		table.clear(x6.pc_selected)
-	end
-	if x6.pc_offsets then
-		table.clear(x6.pc_offsets)
-	end
-	x6.pc_active = false
-	if x6.pc_box then
-		pcall(function() x6.pc_box:Destroy() end)
-		x6.pc_box = nil
-	end
-	if x6.sculptor_box then
-		pcall(function() x6.sculptor_box:Destroy() end)
-		x6.sculptor_box = nil
-	end
-	-- Shapes that own an instance hand it back here. Every loaded shape is asked,
-	-- not just the current one, because this is the teardown that runs when the
-	-- script is re-executed and the shape may have been switched since.
-	for _, mod in pairs(loaded_shapes) do
-		if type(mod) == "table" and mod.cleanup then
-			pcall(mod.cleanup, x6, x1)
-		end
-	end
-	for p, d in pairs(x6.a) do
-		if d then
-			-- Restore pooled, temporarily unparented parts too. One failed property
-			-- write must not leave its velocity actuator alive.
-			pcall(function() p.CanCollide = d.original_can_collide end)
-			pcall(function() p.Anchored = d.original_anchored end)
-			pcall(function() p.CustomPhysicalProperties = d.original_properties end)
-			for _, instance in pairs({ d.at, d.lv, d.av }) do
-				pcall(function() instance:Destroy() end)
-			end
-		end
-	end
-	x6.a = setmetatable({}, {__mode = "k"})
-	table.clear(x6.active_array)
-	table.clear(x6.claim_queue)
-	table.clear(x6.pre)
-	x6.n = 0
-	if context.x4 and context.x4.clear_target_markers then pcall(context.x4.clear_target_markers) end
-	-- Keep the exact owned folder even if a game reparents or renames the core.
-	local core, holder = x6.b, x6.core_folder
-	x6.b, x6.core_folder = nil, nil
-	if core then pcall(function() core:Destroy() end) end
-	if holder then pcall(function() holder:Destroy() end) end
-	if x6.sg then
-		pcall(function() x6.sg:Destroy() end)
-		x6.sg = nil
-	end
-	if context.x5 then context.x5.g, context.x5.up = nil, nil end
-	-- Only clear the handles if they are still ours. A superseded session tears
-	-- itself down after a newer one has already registered, so clearing
-	-- unconditionally would deregister the session that is actually running and
-	-- leave the next re-execution with nothing to call.
-	if getgenv()._GRAVITY_SESSION_ID == SESSION_ID then
-		getgenv()._GRAVITY_SESSION_ID = nil
-		getgenv()._GRAVITY_DESTROY = nil
-	end
-	if getgenv()._GRAVITY_CONTEXT == context then getgenv()._GRAVITY_CONTEXT = nil end
-end
-
-context.destroy = destroy
-getgenv()._GRAVITY_DESTROY = destroy
-
-local success, err = pcall(function()
-	loading_text.Text = "LOADING INTERFACE"
-	local UI_builder = load_module("UI.lua")
-	if not UI_builder then error("Failed to load UI") end
-	if x6.torn_down then return end
-	local x5 = UI_builder(context)
-	if x6.torn_down then return end
-	context.x5 = x5
-
-	loading_text.Text = "LOADING ENGINE"
-	local system_builder = load_module("System.lua")
-	if not system_builder then error("Failed to load System") end
-	if x6.torn_down then return end
-	local sys = system_builder(context)
-	if x6.torn_down then return end
-	local x4 = sys.x4
-	local x8 = sys.x8
-	context.x4 = x4
-	-- The UI reaches back into x8 to rebind hotkeys, so it has to be in the
-	-- context before x5.st() builds the panel below.
-	context.x8 = x8
-	local controls_builder = load_module("RuntimeControls.lua")
-	if not controls_builder then error("Failed to load RuntimeControls") end
-	if x6.torn_down then return end
-	context.controls = controls_builder(context)
-	if x6.torn_down then return end
-	context.custom_shapes = custom_shapes.create(context)
-
-	-- Optional: without it the panel simply has no Setups page.
-	local setups = load_module("Setups.lua")
-	if x6.torn_down then return end
-	if type(setups) == "table" and setups.create then
-		local ok, result = pcall(setups.create, context)
-		if ok then context.setups = result else warn("Project Gravity: saved setups are unavailable: " .. tostring(result)) end
-	end
-
-	x4.f3()
-	x8.i()
-	if x6.torn_down then return end
-	x5.st()
-
-	if BRANCH ~= "main" then x8.notify("Test build", "Running the " .. BRANCH .. " branch.", 5) end
-
-	-- A saved k6 can already name a testing shape, in which case it is active
-	-- without the user having picked it this session and none of the switch paths
-	-- ever fire. Announcing it here is the whole point of the notice: the case
-	-- where you did not choose the shape is the one where you most need telling.
-	local startup_shape = get_shape(x1.k6)
-	if startup_shape and startup_shape.Testing then
-		x8.notify("Testing", tostring(x1.k6) .. " is still in testing.", 4)
-	end
+makeExtraBtn("Fly gui", 1.0, Color3.fromRGB(0, 0, 255), "Fly Gui", function()
+    loadstring(game:HttpGet("https://pastebin.com/raw/YSL3xKYU"))()
 end)
 
--- Guarded, and nil-checked. destroy() nils these same two upvalues, and it is
--- reachable from another thread the whole time the pcall above is yielding on its
--- HTTP fetches: a re-execution calls this session's _GRAVITY_DESTROY (line 5), so
--- the old thread used to resume here and throw on a nil spin_conn -- outside every
--- pcall, which meant the lines below never ran and the superseded session was
--- never torn down at all.
-if spin_conn then
-	pcall(function() spin_conn:Disconnect() end)
-	spin_conn = nil
-end
-if loading_sg then
-	pcall(function() loading_sg:Destroy() end)
-	loading_sg = nil
-end
+makeExtraBtn("no fall damage", 0.9, Color3.fromRGB(255, 0, 0), "No fall Damage", function()
+    local lp = Players.LocalPlayer
+    local function nofalldamage(chr)
+        local root = chr:WaitForChild("HumanoidRootPart")
+        local con
+        con = RunService.Heartbeat:Connect(function()
+            if not root.Parent then con:Disconnect() return end
+            local oldvel = root.AssemblyLinearVelocity
+            root.AssemblyLinearVelocity = Vector3.zero
+            RunService.RenderStepped:Wait()
+            root.AssemblyLinearVelocity = oldvel
+        end)
+    end
+    if lp.Character then nofalldamage(lp.Character) end
+    lp.CharacterAdded:Connect(nofalldamage)
+end)
 
--- Another execution took over while this one was still loading. Everything this
--- session built has to go; destroy() now leaves the newer session's handles alone.
-if getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then
-	pcall(destroy)
-	warn("Project Gravity: a newer execution took over during load; this one stopped.")
-	return
-end
+makeExtraBtn("noclip", 0.8, Color3.fromRGB(0, 0, 0), "Noclip", function()
+    RunService.Stepped:Connect(function()
+        if LocalPlayer.Character then
+            for _, v in pairs(LocalPlayer.Character:GetDescendants()) do
+                if v:IsA("BasePart") then v.CanCollide = false end
+            end
+        end
+    end)
+end)
 
-if not success then
-	destroy()
-	warn("Project Gravity Initialization Failed: " .. tostring(err))
-	announce_failure(tostring(err):sub(1, 120) .. ". Check your connection, then run it again.")
-else
-	getgenv()._GRAVITY_SESSION_ID = SESSION_ID
-	-- Live integration handle. Consumers resolve it for each action so a reload
-	-- or unload cannot leave them controlling the previous Gravity session.
-	getgenv()._GRAVITY_CONTEXT = context
-end
+makeExtraBtn("Inf jump", 0.7, Color3.fromRGB(0, 255, 0), "Inf jump", function()
+    UserInputService.JumpRequest:Connect(function()
+        local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+        if hum then hum:ChangeState("Jumping") end
+    end)
+end)
+
+makeExtraBtn("Inf yield", 0.6, Color3.fromRGB(0, 255, 255), "Inf yield", function()
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/EdgeIY/infiniteyield/master/source"))()
+end)
+
+makeExtraBtn("nameless admin", 0.5, Color3.fromRGB(0, 0, 0), "NAMELESS", function()
+    loadstring(game:HttpGet("https://scriptblox.com/raw/Universal-Script-Nameless-Admin-FE-11243"))()
+end)
+
+makeExtraBtn("FPS", 0.4, Color3.fromRGB(0, 0, 0), "FPS", function()
+    loadstring(game:HttpGet("https://pastebin.com/raw/ySHJdZpb", true))()
+end)
