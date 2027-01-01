@@ -14,6 +14,7 @@ local CONFIG_FILE = CONFIG_DIR .. "/" .. tostring(game.PlaceId) .. "_smart_v25.j
 
 local dataStore = {
 	lastPresetName = nil,
+	defaultPreset = nil, -- preset Auto để quay về
 	confirmMode = "respawn", -- "respawn" | "wait_next"
 	stepDelay = 0.12,
 	preContinue = 0.08,
@@ -34,9 +35,7 @@ local function loadData()
 		end)
 		if ok and type(decoded) == "table" then
 			for k, v in pairs(decoded) do
-				if dataStore[k] ~= nil then
-					dataStore[k] = v
-				end
+				dataStore[k] = v
 			end
 		end
 	end
@@ -438,7 +437,7 @@ local Header = Instance.new("TextLabel")
 Header.Size = UDim2.new(1, -20, 0, 24)
 Header.Position = UDim2.fromOffset(10, 6)
 Header.BackgroundTransparency = 1
-Header.Text = "Smart Avatar Finder v2.5  [F7 Menu | F6 Run]"
+Header.Text = "Smart Avatar Finder v11  [F7 Menu | F6 Run]"
 Header.TextColor3 = Color3.fromRGB(238, 240, 248)
 Header.TextXAlignment = Enum.TextXAlignment.Left
 Header.Font = Enum.Font.GothamBold
@@ -769,13 +768,16 @@ ListLayout.SortOrder = Enum.SortOrder.Name
 ListLayout.Parent = Scroll
 
 local running = false
-local function runPreset(name)
+local returnToken = 0
+local function runPreset(name, isReturn)
 	if running or pickingMode or bindingPresetName then return end
 	local p = dataStore.presets[name]
 	if not p then return end
 
 	running = true
-	dataStore.lastPresetName = name
+	returnToken += 1 -- hủy hẹn giờ cũ
+	local myToken = returnToken
+	if not isReturn then dataStore.lastPresetName = name end
 	dataStore.stepDelay = tonumber(DelayBox.Text) or dataStore.stepDelay or 0.12
 	dataStore.preContinue = tonumber(ContDelayBox.Text) or dataStore.preContinue or 0.08
 	saveData()
@@ -923,7 +925,7 @@ local function runPreset(name)
 		end
 
 		-- 4. Hồi sinh / Chờ hồi sinh
-		local wantWaitNext = (dataStore.confirmMode == "wait_next")
+		local wantWaitNext = ((p.confirmMode or dataStore.confirmMode) == "wait_next") -- riêng từng preset
 		setStatus(wantWaitNext and ("[" .. name .. "] Đang chọn Chờ hồi sinh...") or ("[" .. name .. "] Đang bấm Hồi sinh..."), Color3.fromRGB(235, 198, 95))
 		task.wait(0.15) -- đợi hộp thoại chạy xong hiệu ứng
 
@@ -961,6 +963,34 @@ local function runPreset(name)
 			setStatus("Lỗi: bấm xác nhận không được", Color3.fromRGB(235, 100, 100))
 		end
 		running = false
+
+		-- Tự quay về preset Auto
+		local back = dataStore.defaultPreset
+		local sec = tonumber(p.returnSec) or 5 -- chưa đặt thì 5 giây, đặt 0 để tắt
+		if not (clickedConfirm and back and back ~= name and dataStore.presets[back]) then return end
+		if sec <= 0 then
+			setStatus("Xong: " .. name .. " (đã tắt quay về)", Color3.fromRGB(240, 198, 95))
+			return
+		end
+
+		local stop = os.clock() + sec
+		while os.clock() < stop do
+			if myToken ~= returnToken then return end
+			setStatus(string.format("Xong: %s | về [%s] sau %ds", name, back, math.ceil(stop - os.clock())), Color3.fromRGB(120, 225, 155))
+			task.wait(0.2)
+		end
+
+		-- đợi rảnh và nhân vật đã hồi sinh xong
+		local giveUp = os.clock() + 8
+		while myToken == returnToken do
+			local char = LocalPlayer.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			if not running and not pickingMode and not bindingPresetName and ((hum and hum.Health > 0) or os.clock() > giveUp) then
+				runPreset(back, true)
+				return
+			end
+			task.wait(0.2)
+		end
 	end)
 end
 
@@ -974,14 +1004,14 @@ local function refreshPresetList()
 		count += 1
 		local row = Instance.new("Frame")
 		row.Name = name
-		row.Size = UDim2.new(1, -6, 0, 36)
+		row.Size = UDim2.new(1, -6, 0, 64)
 		row.BackgroundColor3 = Color3.fromRGB(30, 32, 40)
 		row.BorderSizePixel = 0
 		row.Parent = Scroll
 		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
 
 		local title = Instance.new("TextLabel")
-		title.Size = UDim2.new(1, -184, 1, 0)
+		title.Size = UDim2.new(1, -192, 0, 32)
 		title.Position = UDim2.fromOffset(8, 0)
 		title.BackgroundTransparency = 1
 		title.Text = name
@@ -994,7 +1024,7 @@ local function refreshPresetList()
 
 		local keyBtn = Instance.new("TextButton")
 		keyBtn.Size = UDim2.fromOffset(66, 24)
-		keyBtn.Position = UDim2.new(1, -174, 0.5, -12)
+		keyBtn.Position = UDim2.new(1, -174, 1, -30)
 		keyBtn.BackgroundColor3 = preset.keyCode and Color3.fromRGB(52, 92, 148) or Color3.fromRGB(48, 50, 62)
 		keyBtn.BorderSizePixel = 0
 		keyBtn.Text = preset.keyCode or "Set Key"
@@ -1006,7 +1036,7 @@ local function refreshPresetList()
 
 		local runBtn = Instance.new("TextButton")
 		runBtn.Size = UDim2.fromOffset(56, 24)
-		runBtn.Position = UDim2.new(1, -102, 0.5, -12)
+		runBtn.Position = UDim2.new(1, -102, 1, -30)
 		runBtn.BackgroundColor3 = Color3.fromRGB(48, 120, 240)
 		runBtn.BorderSizePixel = 0
 		runBtn.Text = "Chạy"
@@ -1018,7 +1048,7 @@ local function refreshPresetList()
 
 		local delBtn = Instance.new("TextButton")
 		delBtn.Size = UDim2.fromOffset(40, 24)
-		delBtn.Position = UDim2.new(1, -42, 0.5, -12)
+		delBtn.Position = UDim2.new(1, -42, 1, -30)
 		delBtn.BackgroundColor3 = Color3.fromRGB(165, 58, 58)
 		delBtn.BorderSizePixel = 0
 		delBtn.Text = "Xóa"
@@ -1027,6 +1057,81 @@ local function refreshPresetList()
 		delBtn.TextSize = 11
 		delBtn.Parent = row
 		Instance.new("UICorner", delBtn).CornerRadius = UDim.new(0, 5)
+
+		local isDefault = dataStore.defaultPreset == name
+
+		local modeBtn = Instance.new("TextButton")
+		modeBtn.Size = UDim2.fromOffset(180, 22)
+		modeBtn.Position = UDim2.new(1, -182, 0, 6)
+		modeBtn.BorderSizePixel = 0
+		modeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		modeBtn.Font = Enum.Font.GothamMedium
+		modeBtn.TextSize = 10
+		modeBtn.Parent = row
+		Instance.new("UICorner", modeBtn).CornerRadius = UDim.new(0, 5)
+		local function refreshMode()
+			local waitNext = (preset.confirmMode or dataStore.confirmMode) == "wait_next"
+			modeBtn.Text = waitNext and "Chờ lần hồi sinh sau" or "Hồi sinh ngay"
+			modeBtn.BackgroundColor3 = waitNext and Color3.fromRGB(72, 82, 112) or Color3.fromRGB(45, 110, 215)
+		end
+		refreshMode()
+		modeBtn.MouseButton1Click:Connect(function()
+			local waitNext = (preset.confirmMode or dataStore.confirmMode) == "wait_next"
+			preset.confirmMode = waitNext and "respawn" or "wait_next"
+			saveData()
+			refreshMode()
+		end)
+
+		local secBox = Instance.new("TextBox")
+		secBox.Size = UDim2.fromOffset(34, 24)
+		secBox.Position = UDim2.new(1, -262, 1, -30)
+		secBox.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
+		secBox.BorderSizePixel = 0
+		secBox.Text = preset.returnSec and tostring(preset.returnSec) or ""
+		secBox.PlaceholderText = "5s"
+		secBox.TextColor3 = Color3.fromRGB(245, 247, 252)
+		secBox.Font = Enum.Font.Gotham
+		secBox.TextSize = 10
+		secBox.ClearTextOnFocus = false
+		secBox.Visible = not isDefault
+		secBox.Parent = row
+		Instance.new("UICorner", secBox).CornerRadius = UDim.new(0, 5)
+		local function readSec()
+			local num = string.match((string.gsub(secBox.Text, ",", ".")), "%d+%.?%d*")
+			local v = tonumber(num)
+			return (v and v >= 0) and v or nil
+		end
+		-- lưu ngay khi đang gõ, không cần bấm Enter
+		secBox:GetPropertyChangedSignal("Text"):Connect(function()
+			preset.returnSec = readSec()
+		end)
+		secBox.FocusLost:Connect(function()
+			preset.returnSec = readSec()
+			secBox.Text = preset.returnSec and tostring(preset.returnSec) or ""
+			saveData()
+		end)
+
+		local autoBtn = Instance.new("TextButton")
+		autoBtn.Size = UDim2.fromOffset(44, 24)
+		autoBtn.Position = UDim2.new(1, -224, 1, -30)
+		autoBtn.BackgroundColor3 = isDefault and Color3.fromRGB(40, 150, 95) or Color3.fromRGB(48, 50, 62)
+		autoBtn.BorderSizePixel = 0
+		autoBtn.Text = "Auto"
+		autoBtn.TextColor3 = Color3.fromRGB(245, 247, 252)
+		autoBtn.Font = Enum.Font.GothamMedium
+		autoBtn.TextSize = 10
+		autoBtn.Parent = row
+		Instance.new("UICorner", autoBtn).CornerRadius = UDim.new(0, 5)
+		autoBtn.MouseButton1Click:Connect(function()
+			returnToken += 1
+			if dataStore.defaultPreset == name then
+				dataStore.defaultPreset = nil
+			else
+				dataStore.defaultPreset = name
+			end
+			saveData()
+			refreshPresetList()
+		end)
 
 		keyBtn.MouseButton1Click:Connect(function()
 			if pickingMode or running then return end
@@ -1047,12 +1152,14 @@ local function refreshPresetList()
 		delBtn.MouseButton1Click:Connect(function()
 			if bindingPresetName == name then bindingPresetName = nil end
 			dataStore.presets[name] = nil
+			if dataStore.defaultPreset == name then dataStore.defaultPreset = nil end
+			returnToken += 1
 			saveData()
 			refreshPresetList()
 		end)
 	end
 
-	Scroll.CanvasSize = UDim2.fromOffset(0, count * 42)
+	Scroll.CanvasSize = UDim2.fromOffset(0, count * 70)
 end
 
 SaveBtn.MouseButton1Click:Connect(function()
@@ -1067,7 +1174,10 @@ SaveBtn.MouseButton1Click:Connect(function()
 	end
 
 	local oldKey = dataStore.presets[name] and dataStore.presets[name].keyCode or nil
+	local oldSec = dataStore.presets[name] and dataStore.presets[name].returnSec or nil
 	dataStore.presets[name] = {
+		returnSec = oldSec,
+		confirmMode = dataStore.confirmMode,
 		outfitName = draftOutfit.outfitName,
 		imageId = draftOutfit.imageId,
 		indexHint = draftOutfit.indexHint,
