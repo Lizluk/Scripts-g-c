@@ -84,6 +84,7 @@ end)
 saveData()
 
 local function clickAt(x, y)
+	task.wait(0.03) -- đợi con trỏ được nhả
 	VirtualInputManager:SendMouseMoveEvent(x, y, game)
 	task.wait(0.03)
 	VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
@@ -437,7 +438,7 @@ local Header = Instance.new("TextLabel")
 Header.Size = UDim2.new(1, -20, 0, 24)
 Header.Position = UDim2.fromOffset(10, 6)
 Header.BackgroundTransparency = 1
-Header.Text = "Smart Avatar Finder v13  [F7 Menu | F6 Run]"
+Header.Text = "Smart Avatar Finder v15  [F7 Menu | F6 Run]"
 Header.TextColor3 = Color3.fromRGB(238, 240, 248)
 Header.TextXAlignment = Enum.TextXAlignment.Left
 Header.Font = Enum.Font.GothamBold
@@ -767,14 +768,59 @@ ListLayout.Padding = UDim.new(0, 6)
 ListLayout.SortOrder = Enum.SortOrder.Name
 ListLayout.Parent = Scroll
 
+-- Tạm mở khóa con trỏ (Shift Lock / Ctrl / góc nhìn thứ nhất) trong lúc script bấm
+local RunService = game:GetService("RunService")
+
+local function freeMouse()
+	local UIS = game:GetService("UserInputService")
+	local oldBehavior, oldIcon = UIS.MouseBehavior, UIS.MouseIconEnabled
+
+	local gui = Instance.new("ScreenGui")
+	gui.ResetOnSpawn = false
+	local modal = Instance.new("TextButton")
+	modal.Size = UDim2.fromOffset(1, 1)
+	modal.BackgroundTransparency = 1
+	modal.Text = ""
+	modal.Modal = true -- nút Modal làm Roblox nhả chuột
+	modal.Parent = gui
+	gui.Parent = ScreenGui.Parent
+
+	local function unlock()
+		UIS.MouseBehavior = Enum.MouseBehavior.Default
+		UIS.MouseIconEnabled = true
+	end
+	unlock()
+	-- game tự khóa lại mỗi khung hình nên phải mở liên tục
+	RunService:BindToRenderStep("SmartAvatarFreeMouse", Enum.RenderPriority.Last.Value + 10, unlock)
+	local conn = RunService.RenderStepped:Connect(unlock)
+
+	return function()
+		RunService:UnbindFromRenderStep("SmartAvatarFreeMouse")
+		conn:Disconnect()
+		gui:Destroy()
+		UIS.MouseBehavior = oldBehavior
+		UIS.MouseIconEnabled = oldIcon
+	end
+end
+
 local running = false
 local returnToken = 0
+local lastOk = false
 local function runPreset(name, isReturn)
 	if running or pickingMode or bindingPresetName then return end
 	local p = dataStore.presets[name]
 	if not p then return end
 
 	running = true
+	lastOk = false
+	local release = freeMouse()
+	task.spawn(function()
+		local limit = os.clock() + 20
+		while running and os.clock() < limit do
+			task.wait()
+		end
+		release() -- xong hay lỗi đều khóa lại như cũ
+	end)
 	returnToken += 1 -- hủy hẹn giờ cũ
 	local myToken = returnToken
 	if not isReturn then dataStore.lastPresetName = name end
@@ -963,6 +1009,7 @@ local function runPreset(name, isReturn)
 			setStatus("Lỗi: bấm xác nhận không được", Color3.fromRGB(235, 100, 100))
 		end
 		running = false
+		lastOk = clickedConfirm
 
 		-- Tự quay về preset Auto
 		local back = dataStore.defaultPreset
@@ -973,24 +1020,27 @@ local function runPreset(name, isReturn)
 			return
 		end
 
+		-- đếm đúng số giây đã đặt, không đợi nhân vật hồi sinh
 		local stop = os.clock() + sec
 		while os.clock() < stop do
 			if myToken ~= returnToken then return end
 			setStatus(string.format("Xong: %s | về [%s] sau %ds", name, back, math.ceil(stop - os.clock())), Color3.fromRGB(120, 225, 155))
-			task.wait(0.2)
+			task.wait(math.min(0.1, math.max(stop - os.clock(), 0)))
 		end
 
-		-- đợi rảnh và nhân vật đã hồi sinh xong
+		if myToken ~= returnToken or running or pickingMode or bindingPresetName then return end
+		runPreset(back, true)
+
+		-- đổi hụt (vd. lúc đang hồi sinh) thì đợi sống lại rồi thử thêm 1 lần
+		while running do task.wait(0.1) end
+		if lastOk or returnToken ~= myToken + 1 then return end
 		local giveUp = os.clock() + 8
-		while myToken == returnToken do
+		repeat
+			task.wait(0.2)
 			local char = LocalPlayer.Character
 			local hum = char and char:FindFirstChildOfClass("Humanoid")
-			if not running and not pickingMode and not bindingPresetName and ((hum and hum.Health > 0) or os.clock() > giveUp) then
-				runPreset(back, true)
-				return
-			end
-			task.wait(0.2)
-		end
+		until (hum and hum.Health > 0) or os.clock() > giveUp
+		if returnToken == myToken + 1 and not running then runPreset(back, true) end
 	end)
 end
 
