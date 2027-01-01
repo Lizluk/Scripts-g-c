@@ -10,7 +10,8 @@ local MENU_KEY = Enum.KeyCode.F7 -- Ẩn/hiện GUI
 local RUN_LAST_KEY = Enum.KeyCode.F6 -- Chạy nhanh preset gần nhất
 
 local CONFIG_DIR = "LizLuk_AvatarMacro"
-local CONFIG_FILE = CONFIG_DIR .. "/" .. tostring(game.PlaceId) .. "_smart_v25.json"
+local CONFIG_FILE = CONFIG_DIR .. "/smart_v25_all.json" -- dùng chung mọi game
+local OLD_PLACE_FILE = CONFIG_DIR .. "/" .. tostring(game.PlaceId) .. "_smart_v25.json"
 
 local dataStore = {
 	lastPresetName = nil,
@@ -27,18 +28,37 @@ local dataStore = {
 	presets = {}, -- [name] = { outfitName, imageId, indexHint, keyCode }
 }
 
+local function mergeFile(path)
+	local ok, decoded = pcall(function()
+		return HttpService:JSONDecode(readfile(path))
+	end)
+	if not (ok and type(decoded) == "table") then return end
+	for k, v in pairs(decoded) do
+		if k == "presets" and type(v) == "table" then
+			for name, preset in pairs(v) do
+				dataStore.presets[name] = preset
+			end
+		else
+			dataStore[k] = v
+		end
+	end
+end
+
 local function loadData()
 	if not (isfile and readfile) then return end
 	if isfile(CONFIG_FILE) then
-		local ok, decoded = pcall(function()
-			return HttpService:JSONDecode(readfile(CONFIG_FILE))
-		end)
-		if ok and type(decoded) == "table" then
-			for k, v in pairs(decoded) do
-				dataStore[k] = v
-			end
-		end
+		mergeFile(CONFIG_FILE)
+		return
 	end
+	-- lần đầu: gom preset đã lưu ở các game trước
+	if listfiles then
+		pcall(function()
+			for _, path in ipairs(listfiles(CONFIG_DIR)) do
+				if string.find(path, "_smart_v25%.json$") then mergeFile(path) end
+			end
+		end)
+	end
+	if isfile(OLD_PLACE_FILE) then mergeFile(OLD_PLACE_FILE) end -- game hiện tại được ưu tiên
 end
 
 local function saveData()
@@ -60,6 +80,8 @@ pcall(function()
 		dataStore.switchPos = dataStore.switchPos or g.switchPos
 	end
 end)
+
+saveData()
 
 local function clickAt(x, y)
 	VirtualInputManager:SendMouseMoveEvent(x, y, game)
@@ -144,12 +166,15 @@ local function isGuiVisible(obj)
 	return true
 end
 
+local cachedHost = nil
 local function getHost()
+	if cachedHost and cachedHost:IsDescendantOf(game) then return cachedHost end
+	cachedHost = nil
 	for _, root in ipairs(getScanRoots()) do
 		local h = root:FindFirstChild("WindowHost:avatar_switcher", true)
-		if h then return h end
+		if h then cachedHost = h break end
 	end
-	return nil
+	return cachedHost
 end
 
 local function getWindowFrame()
@@ -157,60 +182,6 @@ local function getWindowFrame()
 	if not host then return nil end
 	local f = host:FindFirstChild("WindowFrame", true)
 	return (f and f:IsA("GuiObject")) and f or nil
-end
-
-local function getInsetOffset()
-	local topLeft = GuiService:GetGuiInset()
-	return topLeft.X, topLeft.Y
-end
-
-local function pointInObj(x, y, obj)
-	if not obj or not obj:IsA("GuiObject") then return false end
-	local pos = obj.AbsolutePosition
-	local size = obj.AbsoluteSize
-	if size.X < 20 or size.Y < 20 then return false end
-	local ix, iy = getInsetOffset()
-	local hitRaw = (x >= pos.X and x <= pos.X + size.X and y >= pos.Y and y <= pos.Y + size.Y)
-	local hitInset = (x - ix >= pos.X and x - ix <= pos.X + size.X and y - iy >= pos.Y and y - iy <= pos.Y + size.Y)
-	return hitRaw or hitInset
-end
-
-local function findCardContainerAt(x, y)
-	local host = getHost()
-	if not host then return nil end
-
-	local best = nil
-	local bestArea = math.huge
-
-	pcall(function()
-		for _, obj in ipairs(host:GetDescendants()) do
-			if obj:IsA("GuiObject") and isGuiVisible(obj) and pointInObj(x, y, obj) then
-				local s = obj.AbsoluteSize
-				if s.X >= 36 and s.X <= 260 and s.Y >= 40 and s.Y <= 300 then
-					local hasImageOrText = false
-					for _, d in ipairs(obj:GetDescendants()) do
-						if (d:IsA("ImageLabel") or d:IsA("ImageButton")) and d.Image ~= "" then
-							hasImageOrText = true
-							break
-						end
-						if d:IsA("TextLabel") and d.Text ~= "" then
-							hasImageOrText = true
-							break
-						end
-					end
-					if hasImageOrText then
-						local area = s.X * s.Y
-						if area < bestArea then
-							bestArea = area
-							best = obj
-						end
-					end
-				end
-			end
-		end
-	end)
-
-	return best
 end
 
 local function extractCardInfo(container)
@@ -307,6 +278,7 @@ end
 
 local function normalizeText(s)
 	s = string.lower(tostring(s or ""))
+	s = string.gsub(s, "Đ", "đ")
 	s = string.gsub(s, "^%s*(.-)%s*$", "%1")
 	s = string.gsub(s, "%s+", " ")
 	return s
@@ -334,44 +306,72 @@ local function resolveClickableFromLabel(lbl)
 	return bestFrame or lbl
 end
 
-local function scanButtonByText(keywords, exactFirst, excludeGui, strict)
-	local exactHit = nil
-	local containsHit = nil
+local textCache = {} -- nhớ nút đã tìm thấy để khỏi quét lại
 
-	for _, root in ipairs(getScanRoots()) do
-		pcall(function()
-			for _, obj in ipairs(root:GetDescendants()) do
-				if excludeGui and (obj == excludeGui or obj:IsDescendantOf(excludeGui)) then
-					continue
-				end
-				if (obj:IsA("TextLabel") or obj:IsA("TextButton")) and isGuiVisible(obj) then
-					local txt = normalizeText(obj.Text)
-					if txt ~= "" then
-						for _, kw in ipairs(keywords) do
-							local nkw = normalizeText(kw)
-							if exactFirst and txt == nkw then
-								local target = resolveClickableFromLabel(obj)
-								if target and target.AbsoluteSize.X > 4 and target.AbsoluteSize.Y > 4 then
-									exactHit = target
-									return
-								end
-							end
-							if not containsHit and string.find(txt, nkw, 1, true) then
-								local target = resolveClickableFromLabel(obj)
-								if target and target.AbsoluteSize.X > 4 and target.AbsoluteSize.Y > 4 then
-									containsHit = target
-								end
-							end
-						end
-					end
-				end
-			end
-		end)
-		if exactHit then return exactHit end
+local function scanButtonByText(keywords, exactFirst, excludeGui, strict)
+	local key = table.concat(keywords, "|") .. tostring(exactFirst) .. tostring(strict)
+	local words = {}
+	for i, kw in ipairs(keywords) do words[i] = normalizeText(kw) end
+
+	local function match(obj)
+		local raw = obj.Text
+		if raw == "" or #raw > 80 then return nil end
+		local txt = normalizeText(raw)
+		local partial = false
+		for _, w in ipairs(words) do
+			if exactFirst and txt == w then return "exact" end
+			if string.find(txt, w, 1, true) then partial = true end
+		end
+		if partial and not strict then return "partial" end
+		return nil
 	end
 
-	if strict then return nil end
-	return containsHit
+	local function usable(obj)
+		if excludeGui and obj:IsDescendantOf(excludeGui) then return nil end
+		if not isGuiVisible(obj) then return nil end
+		local target = resolveClickableFromLabel(obj)
+		if target and target.AbsoluteSize.X > 4 and target.AbsoluteSize.Y > 4 then return target end
+		return nil
+	end
+
+	local cached = textCache[key]
+	if cached then
+		if cached:IsDescendantOf(game) and match(cached) then
+			local target = usable(cached)
+			if target then return target end
+		end
+		textCache[key] = nil
+	end
+
+	local fallback, fallbackLabel = nil, nil
+	local function search(root)
+		for _, obj in ipairs(root:GetDescendants()) do
+			if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+				local kind = match(obj)
+				local target = kind and usable(obj)
+				if target then
+					if kind == "exact" or not exactFirst then
+						textCache[key] = obj
+						return target
+					end
+					if not fallback then fallback, fallbackLabel = target, obj end
+				end
+			end
+		end
+		return nil
+	end
+
+	-- tìm trong khung avatar trước (nhỏ, nhanh), không có mới quét rộng
+	local roots = getScanRoots()
+	local host = getHost()
+	if host then table.insert(roots, 1, host) end
+	for _, root in ipairs(roots) do
+		local ok, hit = pcall(search, root)
+		if ok and hit then return hit end
+	end
+
+	if fallbackLabel then textCache[key] = fallbackLabel end
+	return fallback
 end
 
 local function isConfirmModalVisible(excludeGui)
@@ -437,7 +437,7 @@ local Header = Instance.new("TextLabel")
 Header.Size = UDim2.new(1, -20, 0, 24)
 Header.Position = UDim2.fromOffset(10, 6)
 Header.BackgroundTransparency = 1
-Header.Text = "Smart Avatar Finder v11  [F7 Menu | F6 Run]"
+Header.Text = "Smart Avatar Finder v13  [F7 Menu | F6 Run]"
 Header.TextColor3 = Color3.fromRGB(238, 240, 248)
 Header.TextXAlignment = Enum.TextXAlignment.Left
 Header.Font = Enum.Font.GothamBold
@@ -800,7 +800,7 @@ local function runPreset(name, isReturn)
 				local stop = os.clock() + timeout
 				repeat
 					if panelOpen() then return true end
-					task.wait(0.03)
+					task.wait(0.04)
 				until os.clock() >= stop
 				return false
 			end
@@ -857,7 +857,7 @@ local function runPreset(name, isReturn)
 			-- 1.5s đầu đợi đúng ảnh, sau đó mới chấp nhận chỉ trùng tên
 			outfitBtn = findOutfitCard(p, os.clock() > deadline - 2)
 			if outfitBtn then break end
-			task.wait(0.03)
+			task.wait(0.05)
 		end
 
 		if outfitBtn then
@@ -865,7 +865,7 @@ local function runPreset(name, isReturn)
 			local stop = os.clock() + 0.6
 			local ready
 			repeat
-				task.wait(0.03)
+				task.wait(0.05)
 				ready = scanButtonByText({ "tiếp tục", "continue" }, true, ScreenGui, true)
 			until ready or os.clock() >= stop
 			if not ready then
@@ -886,7 +886,7 @@ local function runPreset(name, isReturn)
 			local stop = os.clock() + timeout
 			repeat
 				if isConfirmModalVisible(ScreenGui) == visible then return true end
-				task.wait(0.03)
+				task.wait(0.05)
 			until os.clock() >= stop
 			return false
 		end
