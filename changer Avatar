@@ -1,0 +1,1068 @@
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
+local CoreGui = game:GetService("CoreGui")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local HttpService = game:GetService("HttpService")
+
+local LocalPlayer = Players.LocalPlayer
+local MENU_KEY = Enum.KeyCode.F7 -- Ẩn/hiện GUI
+local RUN_LAST_KEY = Enum.KeyCode.F6 -- Chạy nhanh preset gần nhất
+
+local CONFIG_DIR = "LizLuk_AvatarMacro"
+local CONFIG_FILE = CONFIG_DIR .. "/" .. tostring(game.PlaceId) .. "_smart_v25.json"
+
+local dataStore = {
+	lastPresetName = nil,
+	confirmMode = "respawn", -- "respawn" | "wait_next"
+	delaySec = 0.25,
+	continueDelay = 0.45,
+	menuPos = nil,
+	switchPos = nil,
+	continuePos = nil,
+	continueOffset = nil,
+	respawnPos = nil,
+	waitNextPos = nil,
+	presets = {}, -- [name] = { outfitName, imageId, indexHint, keyCode }
+}
+
+local function loadData()
+	if not (isfile and readfile) then return end
+	if isfile(CONFIG_FILE) then
+		local ok, decoded = pcall(function()
+			return HttpService:JSONDecode(readfile(CONFIG_FILE))
+		end)
+		if ok and type(decoded) == "table" then
+			for k, v in pairs(decoded) do
+				if dataStore[k] ~= nil then
+					dataStore[k] = v
+				end
+			end
+		end
+	end
+end
+
+local function saveData()
+	if not (makefolder and writefile) then return end
+	pcall(function()
+		if not isfolder(CONFIG_DIR) then makefolder(CONFIG_DIR) end
+		writefile(CONFIG_FILE, HttpService:JSONEncode(dataStore))
+	end)
+end
+
+loadData()
+
+local function clickAt(x, y)
+	VirtualInputManager:SendMouseMoveEvent(x, y, game)
+	task.wait(0.03)
+	VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
+	VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
+end
+
+local function findButton(obj)
+	local cur = obj
+	for _ = 1, 4 do
+		if not cur or cur == game then break end
+		if cur:IsA("GuiButton") then return cur end
+		cur = cur.Parent
+	end
+	for _, d in ipairs(obj:GetDescendants()) do
+		if d:IsA("GuiButton") and d.Visible then return d end
+	end
+	return nil
+end
+
+-- Bấm bằng chọn nút + Enter: không đụng tới con trỏ chuột
+local function pressGui(obj)
+	local btn = obj and findButton(obj)
+	if not btn then return false end
+	local prop = btn:IsDescendantOf(CoreGui) and "SelectedCoreObject" or "SelectedObject"
+	local ok = pcall(function()
+		btn.Selectable = true
+		GuiService[prop] = btn
+		task.wait(0.05)
+		assert(GuiService[prop] == btn)
+		VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Return, false, game)
+		task.wait(0.03)
+		VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Return, false, game)
+		task.wait(0.05)
+	end)
+	pcall(function() GuiService[prop] = nil end)
+	return ok
+end
+
+local function clickGui(obj, useMouse)
+	if not useMouse and pressGui(obj) then return true end
+	if not obj or not obj:IsA("GuiObject") then return false end
+	local pos = obj.AbsolutePosition
+	local size = obj.AbsoluteSize
+	if size.X <= 4 or size.Y <= 4 then return false end
+	-- AbsolutePosition không tính thanh topbar, còn VirtualInputManager thì có
+	local inset = GuiService:GetGuiInset()
+	local cx, cy = pos.X + size.X * 0.5 + inset.X, pos.Y + size.Y * 0.5 + inset.Y
+	clickAt(cx, cy)
+	return true
+end
+
+local function getScanRoots()
+	local roots = { CoreGui }
+	if typeof(gethui) == "function" then
+		local ok, h = pcall(gethui)
+		if ok and h and h ~= CoreGui then
+			table.insert(roots, h)
+		end
+	end
+	local pg = LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if pg then
+		table.insert(roots, pg)
+	end
+	return roots
+end
+
+local function isGuiVisible(obj)
+	local cur = obj
+	while cur and cur ~= game do
+		if cur:IsA("LayerCollector") and not cur.Enabled then return false end
+		if cur:IsA("GuiObject") and not cur.Visible then return false end
+		cur = cur.Parent
+	end
+	return true
+end
+
+local function getHost()
+	for _, root in ipairs(getScanRoots()) do
+		local h = root:FindFirstChild("WindowHost:avatar_switcher", true)
+		if h then return h end
+	end
+	return nil
+end
+
+local function getWindowFrame()
+	local host = getHost()
+	if not host then return nil end
+	local f = host:FindFirstChild("WindowFrame", true)
+	return (f and f:IsA("GuiObject")) and f or nil
+end
+
+local function getInsetOffset()
+	local topLeft = GuiService:GetGuiInset()
+	return topLeft.X, topLeft.Y
+end
+
+local function pointInObj(x, y, obj)
+	if not obj or not obj:IsA("GuiObject") then return false end
+	local pos = obj.AbsolutePosition
+	local size = obj.AbsoluteSize
+	if size.X < 20 or size.Y < 20 then return false end
+	local ix, iy = getInsetOffset()
+	local hitRaw = (x >= pos.X and x <= pos.X + size.X and y >= pos.Y and y <= pos.Y + size.Y)
+	local hitInset = (x - ix >= pos.X and x - ix <= pos.X + size.X and y - iy >= pos.Y and y - iy <= pos.Y + size.Y)
+	return hitRaw or hitInset
+end
+
+local function findCardContainerAt(x, y)
+	local host = getHost()
+	if not host then return nil end
+
+	local best = nil
+	local bestArea = math.huge
+
+	pcall(function()
+		for _, obj in ipairs(host:GetDescendants()) do
+			if obj:IsA("GuiObject") and isGuiVisible(obj) and pointInObj(x, y, obj) then
+				local s = obj.AbsoluteSize
+				if s.X >= 36 and s.X <= 260 and s.Y >= 40 and s.Y <= 300 then
+					local hasImageOrText = false
+					for _, d in ipairs(obj:GetDescendants()) do
+						if (d:IsA("ImageLabel") or d:IsA("ImageButton")) and d.Image ~= "" then
+							hasImageOrText = true
+							break
+						end
+						if d:IsA("TextLabel") and d.Text ~= "" then
+							hasImageOrText = true
+							break
+						end
+					end
+					if hasImageOrText then
+						local area = s.X * s.Y
+						if area < bestArea then
+							bestArea = area
+							best = obj
+						end
+					end
+				end
+			end
+		end
+	end)
+
+	return best
+end
+
+local function extractCardInfo(container)
+	local img = ""
+	local nameText = ""
+	local clickable = container:IsA("GuiButton") and container or nil
+
+	pcall(function()
+		for _, d in ipairs(container:GetDescendants()) do
+			if not clickable and d:IsA("GuiButton") then
+				clickable = d
+			end
+			if (d:IsA("ImageLabel") or d:IsA("ImageButton")) and d.Image ~= "" and img == "" then
+				img = d.Image
+			elseif d:IsA("TextLabel") and d.Text ~= "" and nameText == "" then
+				nameText = d.Text
+			end
+		end
+	end)
+
+	return {
+		container = container,
+		clickable = clickable or container,
+		imageId = img,
+		outfitName = nameText,
+		pos = container.AbsolutePosition,
+	}
+end
+
+local function getOutfitCards()
+	local host = getHost()
+	local rawList = {}
+	if not host then return rawList end
+
+	local seen = {}
+	pcall(function()
+		for _, obj in ipairs(host:GetDescendants()) do
+			if obj:IsA("TextLabel") and isGuiVisible(obj) then
+				local txt = string.gsub(obj.Text, "^%s*(.-)%s*$", "%1")
+				local low = string.lower(txt)
+				if txt ~= ""
+					and not string.find(low, "đổi avatar", 1, true)
+					and not string.find(low, "tiếp tục", 1, true)
+					and not string.find(low, "hồi sinh", 1, true)
+				then
+					local cur = obj.Parent
+					local card = nil
+					for _ = 1, 4 do
+						if not cur or cur == host then break end
+						if cur:IsA("GuiObject") then
+							local s = cur.AbsoluteSize
+							if s.X >= 40 and s.Y >= 50 then
+								local hasImg = false
+								for _, d in ipairs(cur:GetDescendants()) do
+									if (d:IsA("ImageLabel") or d:IsA("ImageButton")) and d.Image ~= "" then
+										hasImg = true
+										break
+									end
+								end
+								if hasImg then
+									card = cur
+									break
+								end
+							end
+						end
+						cur = cur.Parent
+					end
+
+					if card and not seen[card] then
+						seen[card] = true
+						local info = extractCardInfo(card)
+						if info.outfitName == "" then
+							info.outfitName = txt
+						end
+						table.insert(rawList, info)
+					end
+				end
+			end
+		end
+	end)
+
+	table.sort(rawList, function(a, b)
+		if math.abs(a.pos.Y - b.pos.Y) > 25 then
+			return a.pos.Y < b.pos.Y
+		end
+		return a.pos.X < b.pos.X
+	end)
+
+	for i, item in ipairs(rawList) do
+		item.index = i
+	end
+	return rawList
+end
+
+local function normalizeText(s)
+	s = string.lower(tostring(s or ""))
+	s = string.gsub(s, "^%s*(.-)%s*$", "%1")
+	s = string.gsub(s, "%s+", " ")
+	return s
+end
+
+local function resolveClickableFromLabel(lbl)
+	local cur = lbl
+	local bestFrame = nil
+	for _ = 1, 7 do
+		if not cur or cur == game then break end
+		if cur:IsA("GuiButton") and isGuiVisible(cur) then
+			local sz = cur.AbsoluteSize
+			if sz.X >= 24 and sz.Y >= 16 then
+				return cur
+			end
+		end
+		if not bestFrame and cur:IsA("GuiObject") and isGuiVisible(cur) then
+			local sz = cur.AbsoluteSize
+			if sz.X >= 50 and sz.Y >= 24 and sz.X <= 700 and sz.Y <= 140 then
+				bestFrame = cur
+			end
+		end
+		cur = cur.Parent
+	end
+	return bestFrame or lbl
+end
+
+local function scanButtonByText(keywords, exactFirst, excludeGui)
+	local exactHit = nil
+	local containsHit = nil
+
+	for _, root in ipairs(getScanRoots()) do
+		pcall(function()
+			for _, obj in ipairs(root:GetDescendants()) do
+				if excludeGui and (obj == excludeGui or obj:IsDescendantOf(excludeGui)) then
+					continue
+				end
+				if (obj:IsA("TextLabel") or obj:IsA("TextButton")) and isGuiVisible(obj) then
+					local txt = normalizeText(obj.Text)
+					if txt ~= "" then
+						for _, kw in ipairs(keywords) do
+							local nkw = normalizeText(kw)
+							if exactFirst and txt == nkw then
+								local target = resolveClickableFromLabel(obj)
+								if target and target.AbsoluteSize.X > 4 and target.AbsoluteSize.Y > 4 then
+									exactHit = target
+									return
+								end
+							end
+							if not containsHit and string.find(txt, nkw, 1, true) then
+								local target = resolveClickableFromLabel(obj)
+								if target and target.AbsoluteSize.X > 4 and target.AbsoluteSize.Y > 4 then
+									containsHit = target
+								end
+							end
+						end
+					end
+				end
+			end
+		end)
+		if exactHit then return exactHit end
+	end
+
+	return containsHit
+end
+
+local function isConfirmModalVisible(excludeGui)
+	return scanButtonByText({
+		"hồi sinh để đổi avatar",
+		"chờ đến lần hồi sinh tiếp theo",
+		"respawn to change avatar",
+		"wait for next respawn",
+	}, false, excludeGui) ~= nil
+end
+
+local function findOutfitCard(preset)
+	local cards = getOutfitCards()
+	if #cards == 0 then return nil end
+
+	if preset.imageId and preset.imageId ~= "" then
+		for _, c in ipairs(cards) do
+			if c.imageId == preset.imageId then
+				return c.clickable
+			end
+		end
+	end
+
+	if preset.outfitName and preset.outfitName ~= "" then
+		local want = normalizeText(preset.outfitName)
+		local sameName = {}
+		for _, c in ipairs(cards) do
+			if normalizeText(c.outfitName) == want then
+				table.insert(sameName, c)
+			end
+		end
+		if #sameName > 0 then
+			if preset.indexHint then
+				local best = sameName[1]
+				local bestDiff = math.abs(best.index - preset.indexHint)
+				for _, c in ipairs(sameName) do
+					local diff = math.abs(c.index - preset.indexHint)
+					if diff < bestDiff then
+						best = c
+						bestDiff = diff
+					end
+				end
+				return best.clickable
+			end
+			return sameName[1].clickable
+		end
+	end
+
+	return nil
+end
+
+-- GUI
+local guiParent = (gethui and gethui()) or CoreGui
+local oldGui = guiParent:FindFirstChild("LizLukSmartAvatarGui")
+if oldGui then oldGui:Destroy() end
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "LizLukSmartAvatarGui"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+local okParent = pcall(function() ScreenGui.Parent = guiParent end)
+if not okParent then ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
+
+local Main = Instance.new("Frame")
+Main.Size = UDim2.fromOffset(386, 456)
+Main.Position = UDim2.new(0.65, 0, 0.16, 0)
+Main.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+Main.BorderSizePixel = 0
+Main.Active = true
+Main.Draggable = true
+Main.Parent = ScreenGui
+Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 10)
+local stroke = Instance.new("UIStroke", Main)
+stroke.Color = Color3.fromRGB(68, 72, 86)
+stroke.Thickness = 1
+
+local Header = Instance.new("TextLabel")
+Header.Size = UDim2.new(1, -20, 0, 24)
+Header.Position = UDim2.fromOffset(10, 6)
+Header.BackgroundTransparency = 1
+Header.Text = "Smart Avatar Finder v2.5  [F7 Menu | F6 Run]"
+Header.TextColor3 = Color3.fromRGB(238, 240, 248)
+Header.TextXAlignment = Enum.TextXAlignment.Left
+Header.Font = Enum.Font.GothamBold
+Header.TextSize = 12
+Header.Parent = Main
+
+local Status = Instance.new("TextLabel")
+Status.Size = UDim2.new(1, -20, 0, 16)
+Status.Position = UDim2.fromOffset(10, 28)
+Status.BackgroundTransparency = 1
+Status.Text = "Ready (Auto-Scan + Retry Fallback)"
+Status.TextColor3 = Color3.fromRGB(160, 170, 190)
+Status.TextXAlignment = Enum.TextXAlignment.Left
+Status.Font = Enum.Font.Gotham
+Status.TextSize = 10
+Status.Parent = Main
+
+local function setStatus(text, color)
+	Status.Text = text
+	Status.TextColor3 = color or Color3.fromRGB(160, 170, 190)
+end
+
+local TabBar = Instance.new("Frame")
+TabBar.Size = UDim2.new(1, -20, 0, 28)
+TabBar.Position = UDim2.fromOffset(10, 48)
+TabBar.BackgroundTransparency = 1
+TabBar.Parent = Main
+
+local function makeTabBtn(text, xScale, xOffset)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(0.5, -3, 1, 0)
+	btn.Position = UDim2.new(xScale, xOffset, 0, 0)
+	btn.BackgroundColor3 = Color3.fromRGB(34, 36, 44)
+	btn.BorderSizePixel = 0
+	btn.Text = text
+	btn.TextColor3 = Color3.fromRGB(220, 224, 235)
+	btn.Font = Enum.Font.GothamSemibold
+	btn.TextSize = 12
+	btn.Parent = TabBar
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+	return btn
+end
+
+local Tab1Btn = makeTabBtn("1. Cài đặt & Học Outfit", 0, 0)
+local Tab2Btn = makeTabBtn("2. Preset đã lưu", 0.5, 3)
+
+local Tab1Page = Instance.new("Frame")
+Tab1Page.Size = UDim2.new(1, -20, 1, -92)
+Tab1Page.Position = UDim2.fromOffset(10, 82)
+Tab1Page.BackgroundTransparency = 1
+Tab1Page.Parent = Main
+
+local Tab2Page = Instance.new("Frame")
+Tab2Page.Size = UDim2.new(1, -20, 1, -92)
+Tab2Page.Position = UDim2.fromOffset(10, 82)
+Tab2Page.BackgroundTransparency = 1
+Tab2Page.Visible = false
+Tab2Page.Parent = Main
+
+local function switchTab(idx)
+	Tab1Page.Visible = (idx == 1)
+	Tab2Page.Visible = (idx == 2)
+	Tab1Btn.BackgroundColor3 = (idx == 1) and Color3.fromRGB(48, 118, 230) or Color3.fromRGB(34, 36, 44)
+	Tab2Btn.BackgroundColor3 = (idx == 2) and Color3.fromRGB(48, 118, 230) or Color3.fromRGB(34, 36, 44)
+end
+switchTab(1)
+
+local pickingMode = nil
+local bindingPresetName = nil
+local draftOutfit = { outfitName = "", imageId = "", indexHint = nil }
+
+local function makeCoordRow(labelText, y, getVal, onPick)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(0.62, 0, 0, 26)
+	btn.Position = UDim2.fromOffset(0, y)
+	btn.BackgroundColor3 = Color3.fromRGB(38, 40, 50)
+	btn.BorderSizePixel = 0
+	btn.Text = "Gán: " .. labelText
+	btn.TextColor3 = Color3.fromRGB(240, 242, 250)
+	btn.Font = Enum.Font.GothamMedium
+	btn.TextSize = 11
+	btn.Parent = Tab1Page
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(0.36, 0, 0, 26)
+	lbl.Position = UDim2.new(0.64, 0, 0, y)
+	lbl.BackgroundColor3 = Color3.fromRGB(26, 28, 34)
+	lbl.BorderSizePixel = 0
+	lbl.TextColor3 = Color3.fromRGB(160, 170, 190)
+	lbl.Font = Enum.Font.Gotham
+	lbl.TextSize = 10
+	lbl.Parent = Tab1Page
+	Instance.new("UICorner", lbl).CornerRadius = UDim.new(0, 6)
+
+	local function refresh()
+		local v = getVal()
+		if v then
+			lbl.Text = string.format("%d, %d", v.x, v.y)
+			lbl.TextColor3 = Color3.fromRGB(120, 225, 155)
+		else
+			lbl.Text = "Auto-Scan"
+			lbl.TextColor3 = Color3.fromRGB(145, 185, 235)
+		end
+	end
+	refresh()
+
+	btn.MouseButton1Click:Connect(function() onPick(refresh, btn) end)
+	return refresh
+end
+
+local function startPickPos(modeName, refreshFn, btnRef, onSave)
+	if pickingMode or bindingPresetName then return end
+	pickingMode = modeName
+	btnRef.BackgroundColor3 = Color3.fromRGB(190, 130, 35)
+	setStatus("Click 1 lần vào: " .. modeName, Color3.fromRGB(240, 198, 95))
+
+	local conn
+	conn = UserInputService.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			local loc = UserInputService:GetMouseLocation()
+			local pt = { x = math.floor(loc.X), y = math.floor(loc.Y) }
+			onSave(pt)
+			saveData()
+			refreshFn()
+			btnRef.BackgroundColor3 = Color3.fromRGB(38, 40, 50)
+			setStatus("Đã lưu " .. modeName, Color3.fromRGB(120, 225, 155))
+			pickingMode = nil
+			conn:Disconnect()
+		end
+	end)
+end
+
+makeCoordRow("Trình đơn (cố định)", 0, function() return dataStore.menuPos end, function(rf, b)
+	startPickPos("Trình đơn", rf, b, function(p) dataStore.menuPos = p end)
+end)
+makeCoordRow("Đổi avatar (cố định)", 31, function() return dataStore.switchPos end, function(rf, b)
+	startPickPos("Đổi avatar", rf, b, function(p) dataStore.switchPos = p end)
+end)
+makeCoordRow("Tiếp tục (dự phòng)", 62, function() return dataStore.continuePos end, function(rf, b)
+	startPickPos("Tiếp tục", rf, b, function(p)
+		dataStore.continuePos = p
+		local wf = getWindowFrame()
+		if wf then
+			dataStore.continueOffset = {
+				dx = p.x - wf.AbsolutePosition.X,
+				dy = p.y - wf.AbsolutePosition.Y,
+			}
+		end
+	end)
+end)
+makeCoordRow("Hồi sinh (dự phòng)", 93, function() return dataStore.respawnPos end, function(rf, b)
+	startPickPos("Hồi sinh", rf, b, function(p) dataStore.respawnPos = p end)
+end)
+makeCoordRow("Chờ hồi sinh (dự phòng)", 124, function() return dataStore.waitNextPos end, function(rf, b)
+	startPickPos("Chờ hồi sinh", rf, b, function(p) dataStore.waitNextPos = p end)
+end)
+
+local ModeBtn = Instance.new("TextButton")
+ModeBtn.Size = UDim2.new(1, 0, 0, 28)
+ModeBtn.Position = UDim2.fromOffset(0, 156)
+ModeBtn.BorderSizePixel = 0
+ModeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+ModeBtn.Font = Enum.Font.GothamBold
+ModeBtn.TextSize = 11
+ModeBtn.Parent = Tab1Page
+Instance.new("UICorner", ModeBtn).CornerRadius = UDim.new(0, 6)
+
+local function refreshModeBtn()
+	if dataStore.confirmMode == "wait_next" then
+		ModeBtn.Text = "Sau Tiếp tục: Chờ đến lần hồi sinh tiếp theo"
+		ModeBtn.BackgroundColor3 = Color3.fromRGB(72, 82, 112)
+	else
+		ModeBtn.Text = "Sau Tiếp tục: Hồi sinh ngay"
+		ModeBtn.BackgroundColor3 = Color3.fromRGB(45, 110, 215)
+	end
+end
+refreshModeBtn()
+
+ModeBtn.MouseButton1Click:Connect(function()
+	dataStore.confirmMode = (dataStore.confirmMode == "respawn") and "wait_next" or "respawn"
+	saveData()
+	refreshModeBtn()
+	setStatus("Đã đổi chế độ xác nhận", Color3.fromRGB(120, 225, 155))
+end)
+
+local LearnOutfitBtn = Instance.new("TextButton")
+LearnOutfitBtn.Size = UDim2.new(1, 0, 0, 28)
+LearnOutfitBtn.Position = UDim2.fromOffset(0, 190)
+LearnOutfitBtn.BackgroundColor3 = Color3.fromRGB(60, 100, 180)
+LearnOutfitBtn.BorderSizePixel = 0
+LearnOutfitBtn.Text = "Quét chọn Outfit (mở bảng Đổi avatar rồi bấm)"
+LearnOutfitBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+LearnOutfitBtn.Font = Enum.Font.GothamSemibold
+LearnOutfitBtn.TextSize = 11
+LearnOutfitBtn.Parent = Tab1Page
+Instance.new("UICorner", LearnOutfitBtn).CornerRadius = UDim.new(0, 6)
+
+local OutfitInfo = Instance.new("TextLabel")
+OutfitInfo.Size = UDim2.new(1, 0, 0, 30)
+OutfitInfo.Position = UDim2.fromOffset(0, 223)
+OutfitInfo.BackgroundColor3 = Color3.fromRGB(26, 28, 34)
+OutfitInfo.BorderSizePixel = 0
+OutfitInfo.Text = "Chưa học outfit nào"
+OutfitInfo.TextColor3 = Color3.fromRGB(185, 192, 210)
+OutfitInfo.TextWrapped = true
+OutfitInfo.Font = Enum.Font.Gotham
+OutfitInfo.TextSize = 10
+OutfitInfo.Parent = Tab1Page
+Instance.new("UICorner", OutfitInfo).CornerRadius = UDim.new(0, 6)
+
+local NameBox = Instance.new("TextBox")
+NameBox.Size = UDim2.new(0.54, 0, 0, 28)
+NameBox.Position = UDim2.fromOffset(0, 260)
+NameBox.BackgroundColor3 = Color3.fromRGB(28, 30, 38)
+NameBox.BorderSizePixel = 0
+NameBox.Text = ""
+NameBox.PlaceholderText = "Tên preset (vd: dudu 1)"
+NameBox.TextColor3 = Color3.fromRGB(240, 242, 250)
+NameBox.PlaceholderColor3 = Color3.fromRGB(130, 138, 155)
+NameBox.Font = Enum.Font.Gotham
+NameBox.TextSize = 11
+NameBox.ClearTextOnFocus = false
+NameBox.Parent = Tab1Page
+Instance.new("UICorner", NameBox).CornerRadius = UDim.new(0, 6)
+
+local DelayBox = Instance.new("TextBox")
+DelayBox.Size = UDim2.new(0.21, 0, 0, 28)
+DelayBox.Position = UDim2.new(0.56, 0, 0, 260)
+DelayBox.BackgroundColor3 = Color3.fromRGB(28, 30, 38)
+DelayBox.BorderSizePixel = 0
+DelayBox.Text = tostring(dataStore.delaySec)
+DelayBox.TextColor3 = Color3.fromRGB(240, 242, 250)
+DelayBox.Font = Enum.Font.Gotham
+DelayBox.TextSize = 11
+DelayBox.ClearTextOnFocus = false
+DelayBox.Parent = Tab1Page
+Instance.new("UICorner", DelayBox).CornerRadius = UDim.new(0, 6)
+
+local ContDelayBox = Instance.new("TextBox")
+ContDelayBox.Size = UDim2.new(0.21, 0, 0, 28)
+ContDelayBox.Position = UDim2.new(0.79, 0, 0, 260)
+ContDelayBox.BackgroundColor3 = Color3.fromRGB(28, 30, 38)
+ContDelayBox.BorderSizePixel = 0
+ContDelayBox.Text = tostring(dataStore.continueDelay)
+ContDelayBox.TextColor3 = Color3.fromRGB(240, 242, 250)
+ContDelayBox.Font = Enum.Font.Gotham
+ContDelayBox.TextSize = 11
+ContDelayBox.ClearTextOnFocus = false
+ContDelayBox.Parent = Tab1Page
+Instance.new("UICorner", ContDelayBox).CornerRadius = UDim.new(0, 6)
+
+local SaveBtn = Instance.new("TextButton")
+SaveBtn.Size = UDim2.new(1, 0, 0, 34)
+SaveBtn.Position = UDim2.fromOffset(0, 296)
+SaveBtn.BackgroundColor3 = Color3.fromRGB(40, 150, 95)
+SaveBtn.BorderSizePixel = 0
+SaveBtn.Text = "Lưu Outfit Preset vào Tab 2"
+SaveBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+SaveBtn.Font = Enum.Font.GothamBold
+SaveBtn.TextSize = 12
+SaveBtn.Parent = Tab1Page
+Instance.new("UICorner", SaveBtn).CornerRadius = UDim.new(0, 6)
+
+LearnOutfitBtn.MouseButton1Click:Connect(function()
+	if pickingMode or bindingPresetName then return end
+	if not getHost() then
+		setStatus("Hãy mở bảng Đổi avatar trước!", Color3.fromRGB(235, 100, 100))
+		return
+	end
+	pickingMode = "outfit"
+	LearnOutfitBtn.BackgroundColor3 = Color3.fromRGB(190, 130, 35)
+	setStatus("Click 1 lần lên đúng ô Outfit bạn muốn lưu", Color3.fromRGB(240, 198, 95))
+
+	local conn
+	conn = UserInputService.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			local loc = UserInputService:GetMouseLocation()
+			local container = findCardContainerAt(loc.X, loc.Y)
+			local cards = getOutfitCards()
+			local matchedIdx = nil
+
+			LearnOutfitBtn.BackgroundColor3 = Color3.fromRGB(60, 100, 180)
+			pickingMode = nil
+			conn:Disconnect()
+
+			if container then
+				local info = extractCardInfo(container)
+				for i, c in ipairs(cards) do
+					if c.container == container or (info.imageId ~= "" and c.imageId == info.imageId) then
+						matchedIdx = i
+						break
+					end
+				end
+
+				draftOutfit.outfitName = info.outfitName
+				draftOutfit.imageId = info.imageId
+				draftOutfit.indexHint = matchedIdx
+
+				if NameBox.Text == "" and info.outfitName ~= "" then
+					NameBox.Text = info.outfitName
+				end
+
+				local shortId = string.match(info.imageId, "%d+") or (info.imageId ~= "" and string.sub(info.imageId, -10) or "none")
+				OutfitInfo.Text = string.format("Tên: %s | ID: %s | #%s", info.outfitName ~= "" and info.outfitName or "(?)", shortId, tostring(matchedIdx or "-"))
+				OutfitInfo.TextColor3 = Color3.fromRGB(120, 225, 155)
+				setStatus("Đã học Outfit thành công!", Color3.fromRGB(120, 225, 155))
+			else
+				setStatus(string.format("Không trúng thẻ (cards: %d) - thử click giữa ảnh", #cards), Color3.fromRGB(235, 100, 100))
+			end
+		end
+	end)
+end)
+
+-- Tab 2
+local Scroll = Instance.new("ScrollingFrame")
+Scroll.Size = UDim2.new(1, 0, 1, 0)
+Scroll.BackgroundTransparency = 1
+Scroll.BorderSizePixel = 0
+Scroll.ScrollBarThickness = 4
+Scroll.CanvasSize = UDim2.fromOffset(0, 0)
+Scroll.Parent = Tab2Page
+
+local ListLayout = Instance.new("UIListLayout")
+ListLayout.Padding = UDim.new(0, 6)
+ListLayout.SortOrder = Enum.SortOrder.Name
+ListLayout.Parent = Scroll
+
+local running = false
+local function runPreset(name)
+	if running or pickingMode or bindingPresetName then return end
+	local p = dataStore.presets[name]
+	if not p then return end
+
+	running = true
+	dataStore.lastPresetName = name
+	dataStore.delaySec = tonumber(DelayBox.Text) or dataStore.delaySec or 0.25
+	dataStore.continueDelay = tonumber(ContDelayBox.Text) or dataStore.continueDelay or 0.45
+	saveData()
+	local d = dataStore.delaySec
+	local contWait = dataStore.continueDelay
+
+	task.spawn(function()
+		-- 1. Trình đơn & Đổi avatar
+		if dataStore.menuPos then
+			setStatus("[" .. name .. "] Mở trình đơn...", Color3.fromRGB(235, 198, 95))
+			clickAt(dataStore.menuPos.x, dataStore.menuPos.y)
+			task.wait(d)
+		end
+		if dataStore.switchPos then
+			setStatus("[" .. name .. "] Mở Đổi avatar...", Color3.fromRGB(235, 198, 95))
+			clickAt(dataStore.switchPos.x, dataStore.switchPos.y)
+		end
+
+		-- 2. Dò & click Outfit
+		setStatus("[" .. name .. "] Đang dò outfit...", Color3.fromRGB(235, 198, 95))
+		local outfitBtn = nil
+		local deadline = os.clock() + 3.5
+		while os.clock() < deadline do
+			outfitBtn = findOutfitCard(p)
+			if outfitBtn then break end
+			task.wait(0.1)
+		end
+
+		if outfitBtn then
+			clickGui(outfitBtn)
+			task.wait(d)
+			if not scanButtonByText({ "tiếp tục", "continue" }, true, ScreenGui) then
+				clickGui(outfitBtn, true) -- Enter không ăn thì mới dùng chuột
+				task.wait(d)
+			end
+		else
+			setStatus("Không tìm thấy outfit: " .. name, Color3.fromRGB(235, 100, 100))
+			running = false
+			return
+		end
+
+		-- 3. Tiếp tục: scan text -> retry click -> offset -> continuePos
+		setStatus("[" .. name .. "] Đang bấm Tiếp tục...", Color3.fromRGB(235, 198, 95))
+		local clickedContinue = false
+
+		local function waitModal(visible, timeout)
+			local stop = os.clock() + timeout
+			repeat
+				if isConfirmModalVisible(ScreenGui) == visible then return true end
+				task.wait(0.08)
+			until os.clock() >= stop
+			return false
+		end
+
+		task.wait(contWait) -- đợi nút Tiếp tục hiện ổn định
+		local modalAppeared = isConfirmModalVisible(ScreenGui)
+
+		for attempt = 1, 3 do
+			if modalAppeared then break end
+			local contTarget = scanButtonByText({ "tiếp tục", "continue" }, true, ScreenGui)
+			if contTarget and clickGui(contTarget, attempt == 3) then
+				clickedContinue = true
+				modalAppeared = waitModal(true, 1.2)
+			else
+				task.wait(0.3)
+			end
+		end
+
+		-- Dự phòng: tọa độ đã gán
+		if not modalAppeared then
+			local wf = getWindowFrame()
+			if wf and dataStore.continueOffset then
+				clickAt(wf.AbsolutePosition.X + dataStore.continueOffset.dx, wf.AbsolutePosition.Y + dataStore.continueOffset.dy)
+				clickedContinue = true
+			elseif dataStore.continuePos then
+				clickAt(dataStore.continuePos.x, dataStore.continuePos.y)
+				clickedContinue = true
+			end
+			modalAppeared = waitModal(true, 1.5)
+		end
+
+		if not modalAppeared then
+			setStatus("Lỗi: bấm Tiếp tục không được", Color3.fromRGB(235, 100, 100))
+			running = false
+			return
+		end
+
+		-- 4. Hồi sinh / Chờ hồi sinh
+		local wantWaitNext = (dataStore.confirmMode == "wait_next")
+		setStatus(wantWaitNext and ("[" .. name .. "] Đang chọn Chờ hồi sinh...") or ("[" .. name .. "] Đang bấm Hồi sinh..."), Color3.fromRGB(235, 198, 95))
+		task.wait(0.35) -- đợi hộp thoại chạy xong hiệu ứng
+
+		local clickedConfirm = false
+		for attempt = 1, 3 do
+			local confirmTarget
+			if wantWaitNext then
+				confirmTarget = scanButtonByText({ "chờ đến lần hồi sinh tiếp theo", "wait for next respawn" }, false, ScreenGui)
+			else
+				confirmTarget = scanButtonByText({ "hồi sinh", "respawn" }, true, ScreenGui)
+			end
+			if confirmTarget and clickGui(confirmTarget, attempt == 3) then
+				clickedConfirm = waitModal(false, 1.2)
+			else
+				task.wait(0.3)
+			end
+			if clickedConfirm then break end
+		end
+
+		if not clickedConfirm then
+			local pos
+			if wantWaitNext then pos = dataStore.waitNextPos else pos = dataStore.respawnPos end
+			if pos then
+				clickAt(pos.x, pos.y)
+				clickedConfirm = waitModal(false, 1.2)
+			end
+		end
+
+		warn(string.format("[SmartAvatar v2.5] %s | cont=%s | modal=%s | confirm=%s",
+			name, tostring(clickedContinue), tostring(modalAppeared), tostring(clickedConfirm)))
+
+		if clickedConfirm then
+			setStatus("Xong: " .. name, Color3.fromRGB(120, 225, 155))
+		else
+			setStatus("Lỗi: bấm xác nhận không được", Color3.fromRGB(235, 100, 100))
+		end
+		running = false
+	end)
+end
+
+local function refreshPresetList()
+	for _, ch in ipairs(Scroll:GetChildren()) do
+		if ch:IsA("Frame") then ch:Destroy() end
+	end
+
+	local count = 0
+	for name, preset in pairs(dataStore.presets) do
+		count += 1
+		local row = Instance.new("Frame")
+		row.Name = name
+		row.Size = UDim2.new(1, -6, 0, 36)
+		row.BackgroundColor3 = Color3.fromRGB(30, 32, 40)
+		row.BorderSizePixel = 0
+		row.Parent = Scroll
+		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+
+		local title = Instance.new("TextLabel")
+		title.Size = UDim2.new(1, -184, 1, 0)
+		title.Position = UDim2.fromOffset(8, 0)
+		title.BackgroundTransparency = 1
+		title.Text = name
+		title.TextColor3 = Color3.fromRGB(235, 238, 245)
+		title.TextXAlignment = Enum.TextXAlignment.Left
+		title.TextTruncate = Enum.TextTruncate.AtEnd
+		title.Font = Enum.Font.GothamMedium
+		title.TextSize = 12
+		title.Parent = row
+
+		local keyBtn = Instance.new("TextButton")
+		keyBtn.Size = UDim2.fromOffset(66, 24)
+		keyBtn.Position = UDim2.new(1, -174, 0.5, -12)
+		keyBtn.BackgroundColor3 = preset.keyCode and Color3.fromRGB(52, 92, 148) or Color3.fromRGB(48, 50, 62)
+		keyBtn.BorderSizePixel = 0
+		keyBtn.Text = preset.keyCode or "Set Key"
+		keyBtn.TextColor3 = Color3.fromRGB(245, 247, 252)
+		keyBtn.Font = Enum.Font.GothamMedium
+		keyBtn.TextSize = 10
+		keyBtn.Parent = row
+		Instance.new("UICorner", keyBtn).CornerRadius = UDim.new(0, 5)
+
+		local runBtn = Instance.new("TextButton")
+		runBtn.Size = UDim2.fromOffset(56, 24)
+		runBtn.Position = UDim2.new(1, -102, 0.5, -12)
+		runBtn.BackgroundColor3 = Color3.fromRGB(48, 120, 240)
+		runBtn.BorderSizePixel = 0
+		runBtn.Text = "Chạy"
+		runBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		runBtn.Font = Enum.Font.GothamBold
+		runBtn.TextSize = 11
+		runBtn.Parent = row
+		Instance.new("UICorner", runBtn).CornerRadius = UDim.new(0, 5)
+
+		local delBtn = Instance.new("TextButton")
+		delBtn.Size = UDim2.fromOffset(40, 24)
+		delBtn.Position = UDim2.new(1, -42, 0.5, -12)
+		delBtn.BackgroundColor3 = Color3.fromRGB(165, 58, 58)
+		delBtn.BorderSizePixel = 0
+		delBtn.Text = "Xóa"
+		delBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		delBtn.Font = Enum.Font.GothamMedium
+		delBtn.TextSize = 11
+		delBtn.Parent = row
+		Instance.new("UICorner", delBtn).CornerRadius = UDim.new(0, 5)
+
+		keyBtn.MouseButton1Click:Connect(function()
+			if pickingMode or running then return end
+			if bindingPresetName == name then
+				preset.keyCode = nil
+				bindingPresetName = nil
+				saveData()
+				refreshPresetList()
+				return
+			end
+			bindingPresetName = name
+			keyBtn.Text = "..."
+			keyBtn.BackgroundColor3 = Color3.fromRGB(190, 130, 35)
+			setStatus("Nhấn phím cho [" .. name .. "] (Esc = hủy)", Color3.fromRGB(240, 198, 95))
+		end)
+
+		runBtn.MouseButton1Click:Connect(function() runPreset(name) end)
+		delBtn.MouseButton1Click:Connect(function()
+			if bindingPresetName == name then bindingPresetName = nil end
+			dataStore.presets[name] = nil
+			saveData()
+			refreshPresetList()
+		end)
+	end
+
+	Scroll.CanvasSize = UDim2.fromOffset(0, count * 42)
+end
+
+SaveBtn.MouseButton1Click:Connect(function()
+	local name = string.gsub(NameBox.Text, "^%s*(.-)%s*$", "%1")
+	if name == "" then
+		setStatus("Hãy đặt tên preset trước!", Color3.fromRGB(235, 100, 100))
+		return
+	end
+	if draftOutfit.imageId == "" and draftOutfit.outfitName == "" and not draftOutfit.indexHint then
+		setStatus("Hãy bấm 'Quét chọn Outfit' trước!", Color3.fromRGB(235, 100, 100))
+		return
+	end
+
+	local oldKey = dataStore.presets[name] and dataStore.presets[name].keyCode or nil
+	dataStore.presets[name] = {
+		outfitName = draftOutfit.outfitName,
+		imageId = draftOutfit.imageId,
+		indexHint = draftOutfit.indexHint,
+		keyCode = oldKey,
+	}
+	dataStore.lastPresetName = name
+	saveData()
+	refreshPresetList()
+	NameBox.Text = ""
+	setStatus("Đã lưu: " .. name, Color3.fromRGB(120, 225, 155))
+	switchTab(2)
+end)
+
+Tab1Btn.MouseButton1Click:Connect(function() switchTab(1) end)
+Tab2Btn.MouseButton1Click:Connect(function()
+	refreshPresetList()
+	switchTab(2)
+end)
+
+UserInputService.InputBegan:Connect(function(input, gp)
+	if input.KeyCode == Enum.KeyCode.Unknown then return end
+	if bindingPresetName then
+		if input.KeyCode == Enum.KeyCode.Escape then
+			bindingPresetName = nil
+			refreshPresetList()
+			return
+		end
+		if input.KeyCode == MENU_KEY then return end
+		for pName, pData in pairs(dataStore.presets) do
+			if pName ~= bindingPresetName and pData.keyCode == input.KeyCode.Name then
+				pData.keyCode = nil
+			end
+		end
+		if dataStore.presets[bindingPresetName] then
+			dataStore.presets[bindingPresetName].keyCode = input.KeyCode.Name
+			saveData()
+		end
+		bindingPresetName = nil
+		refreshPresetList()
+		return
+	end
+
+	if input.KeyCode == MENU_KEY then
+		Main.Visible = not Main.Visible
+		return
+	end
+
+	if gp or pickingMode then return end
+	for name, preset in pairs(dataStore.presets) do
+		if preset.keyCode == input.KeyCode.Name then
+			runPreset(name)
+			return
+		end
+	end
+	if input.KeyCode == RUN_LAST_KEY and dataStore.lastPresetName then
+		runPreset(dataStore.lastPresetName)
+	end
+end)
+
+refreshPresetList()
