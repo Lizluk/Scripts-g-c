@@ -1,1413 +1,971 @@
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
+--!native
 
-if not game:IsLoaded() then
-    game.Loaded:Wait()
+local SESSION_ID = tostring(math.random(1000000, 9999999)) .. tostring(time())
+
+if getgenv()._GRAVITY_SESSION_ID ~= nil and getgenv()._GRAVITY_DESTROY then
+	pcall(getgenv()._GRAVITY_DESTROY)
 end
 
-if game.PlaceId ~= 189707 then
-    return
+getgenv()._GRAVITY_SESSION_ID = SESSION_ID
+
+local function safe_service(name)
+	local service = game:GetService(name)
+	if cloneref then
+		return cloneref(service)
+	end
+	return service
 end
 
-local ENV = (getgenv and getgenv()) or _G
+local v1, v2, v3, v4, v5, v6, v7 =
+	safe_service("UserInputService"),
+	safe_service("Players"),
+	safe_service("RunService"),
+	safe_service("Workspace"),
+	safe_service("StarterGui"),
+	safe_service("TweenService"),
+	safe_service("ContextActionService")
+local HttpService = safe_service("HttpService")
 
-if ENV.VG_LOADED then
-    return
+if setthreadidentity then
+	pcall(function()
+		setthreadidentity(8)
+	end)
 end
 
-ENV.VG_LOADED = true
+local function cleanup_previous()
+	if gethui then
+		for _, gui in ipairs(gethui():GetChildren()) do
+			if gui:IsA("ScreenGui") and (gui.Name == "GravityLoading" or string.sub(gui.Name, 1, 2) == "G_") then
+				pcall(function() gui:Destroy() end)
+			end
+		end
+	elseif syn and syn.protect_gui then
+		local core = game:GetService("CoreGui")
+		for _, gui in ipairs(core:GetChildren()) do
+			if gui:IsA("ScreenGui") and (gui.Name == "GravityLoading" or string.sub(gui.Name, 1, 2) == "G_") then
+				pcall(function() gui:Destroy() end)
+			end
+		end
+	else
+		local pg = v2.LocalPlayer:FindFirstChild("PlayerGui")
+		if pg then
+			for _, gui in ipairs(pg:GetChildren()) do
+				if gui:IsA("ScreenGui") and (gui.Name == "GravityLoading" or string.sub(gui.Name, 1, 2) == "G_") then
+					pcall(function() gui:Destroy() end)
+				end
+			end
+		end
+	end
+end
+cleanup_previous()
 
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
+local v8, v9 = v2.LocalPlayer, v2.LocalPlayer:GetMouse()
+local is_mobile = v1.TouchEnabled and not v1.KeyboardEnabled
+local SUB_DIR = is_mobile and "mobilever/" or ""
 
-CR = cloneref or function(obj) return obj end
-CORE = CR(game:GetService("CoreGui"))
-GUISERVICE = CR(game:GetService("GuiService"))
-HTTP = CR(game:GetService("HttpService"))
-TS = CR(game:GetService("TweenService"))
-RUNSERVICE = CR(game:GetService("RunService"))
-PLAYERS = CR(game:GetService("Players"))
-UIS = CR(game:GetService("UserInputService"))
-WORKSPACE = CR(game:GetService("Workspace"))
+local loading_sg = Instance.new("ScreenGui")
+loading_sg.Name = "GravityLoading"
+loading_sg.DisplayOrder = 99999
+loading_sg.IgnoreGuiInset = true
+if gethui then
+	loading_sg.Parent = gethui()
+elseif syn and syn.protect_gui then
+	syn.protect_gui(loading_sg)
+	loading_sg.Parent = game:GetService("CoreGui")
+else
+	loading_sg.Parent = v8:WaitForChild("PlayerGui")
+end
+local spinner = Instance.new("Frame", loading_sg)
+spinner.Size = UDim2.new(0, 36, 0, 36)
+spinner.Position = UDim2.new(0.5, -18, 0.5, -18)
+spinner.BackgroundTransparency = 1
+local uic = Instance.new("UICorner", spinner)
+uic.CornerRadius = UDim.new(1, 0)
+local uis = Instance.new("UIStroke", spinner)
+uis.Thickness = 3
+uis.Color = Color3.fromRGB(255, 255, 255)
+local uig = Instance.new("UIGradient", uis)
+uig.Transparency = NumberSequence.new({
+	NumberSequenceKeypoint.new(0, 0),
+	NumberSequenceKeypoint.new(0.5, 0),
+	NumberSequenceKeypoint.new(1, 1)
+})
+local spin_t = 0
+local spin_conn = v3.RenderStepped:Connect(function(dt)
+	spin_t = spin_t + dt
+	spinner.Rotation = spin_t * 400
+end)
 
-LOCAL_PLAYER = PLAYERS.LocalPlayer
-UNIBAR = CORE:WaitForChild("TopBarApp"):WaitForChild("TopBarApp"):WaitForChild("UnibarLeftFrame"):WaitForChild("UnibarMenu"):WaitForChild("2"):WaitForChild("Unibar")
-ROBLOX = CORE:WaitForChild("TopBarApp"):WaitForChild("TopBarApp"):WaitForChild("MenuIconHolder"):WaitForChild("TriggerPoint"):WaitForChild("IconHitArea")
+local loading_text = Instance.new("TextLabel", loading_sg)
+loading_text.Size = UDim2.new(0, 200, 0, 20)
+loading_text.Position = UDim2.new(0.5, -100, 0.5, 25)
+loading_text.BackgroundTransparency = 1
+loading_text.Text = "LOADING..."
+loading_text.TextColor3 = Color3.fromRGB(200, 200, 200)
+loading_text.Font = Enum.Font.GothamMedium
+loading_text.TextSize = 12
 
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
+local x9 = { c1 = 0.15, c2 = 0.05, c3 = 0.01, c4 = 0.2, c5 = 0.6, c6 = 0.8, c7 = 0.1, c8 = 0.25 }
+local ANTI_SLEEP = Vector3.new(0, 0.01, 0)
+-- Testers opt in to another branch by setting _GRAVITY_BRANCH before running the
+-- loader. Read once, so the next plain run goes back to main. The default stays
+-- "main" on every branch, which keeps merging beta from redirecting players.
+local BRANCH = getgenv()._GRAVITY_BRANCH
+getgenv()._GRAVITY_BRANCH = nil
+if type(BRANCH) ~= "string" or not BRANCH:match("^[%w_%-]+$") then BRANCH = "main" end
+local BASE_URL = "https://raw.githubusercontent.com/Project-Ptolemy/Project-Gravity-02/" .. BRANCH .. "/"
 
-SETTINGS_PATH = "[NDS] VANGUARD/options.json"
+local function pause(seconds)
+	if task and task.wait then task.wait(seconds) end
+end
 
-VG_SETTINGS = {
-    AntiFling = false,
-    AntiPartFling = false,
-    TpTool = false,
-    AntiFallDamage = false,
-    AntiEarthquake = false,
-    AntiVolcano = false,
-    AntiAvalanche = false,
-    AntiMeteor = false,
-    AntiFire = false,
-    AntiFloodAndVoid = false,
-    PredictingDisasters = false
+-- One attempt. Returns the body, or nil, a reason and whether the file is missing.
+local function fetch_once(url)
+	-- Some executors return an error page as the body instead of throwing.
+	local function check(body)
+		if type(body) ~= "string" or body == "" then return nil, "Empty response" end
+		local status = body:match("^(%d%d%d): ")
+		if status then return nil, body:sub(1, 80), status == "404" end
+		return body
+	end
+	local fetch_url = url .. "?cb=" .. tostring(math.random(1000000, 9999999))
+	local ok, result = pcall(function() return game:HttpGet(fetch_url) end)
+	local body, reason, missing
+	if ok then body, reason, missing = check(result)
+	else reason, missing = tostring(result), tostring(result):find("404", 1, true) ~= nil end
+	if body or missing then return body, reason, missing end
+	local req = (type(request) == "function" and request) or (type(http) == "table" and http.request) or (type(syn) == "table" and syn.request)
+	if req then
+		local sent, response = pcall(req, { Url = fetch_url, Method = "GET" })
+		if sent and type(response) == "table" then
+			local status = tonumber(response.StatusCode)
+			if status and (status < 200 or status > 299) then return nil, "HTTP " .. status, status == 404 end
+			return check(response.Body)
+		end
+	end
+	return nil, reason
+end
+
+-- A dropped connection or a rate limit usually clears within a second or two, and
+-- one failed file used to cost the whole session. A missing file is not retried.
+local RETRY_WAITS = { 0.5, 1.5 }
+local function safe_http_get(url)
+	local body, reason, missing
+	for attempt = 1, #RETRY_WAITS + 1 do
+		body, reason, missing = fetch_once(url)
+		if body or missing or getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then break end
+		if RETRY_WAITS[attempt] then pause(RETRY_WAITS[attempt]) end
+	end
+	return body, reason
+end
+
+-- The loading screen is gone by the time anyone wonders what happened, and warn
+-- only reaches the console.
+local function announce_failure(text)
+	pcall(function()
+		v5:SetCore("SendNotification", { Title = "Project Gravity could not start", Text = text, Duration = 8 })
+	end)
+end
+
+local function load_module(path)
+	if getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then return nil end
+	local code, reason = safe_http_get(BASE_URL .. path)
+	if getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then return nil end
+	if code then
+		local compiled, func, err = pcall(loadstring, code, path)
+		if compiled and type(func) == "function" then
+			local ran, result = pcall(func)
+			if getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then return nil end
+			if ran then return result end
+			warn("Error loading module " .. path .. ": " .. tostring(result))
+			return nil
+		end
+		warn("Syntax error in module " .. path .. ": " .. tostring(compiled and err or func))
+		return nil
+	end
+	warn("Failed to download module: " .. path .. " (" .. tostring(reason) .. ")")
+	return nil
+end
+
+loading_text.Text = "LOADING SETTINGS"
+local config = load_module("config.lua")
+local plugin_controls = load_module("PluginControls.lua")
+local custom_shapes = load_module("CustomShapes.lua")
+-- Only the selectors read this, so a failed download costs the headings, not the session.
+local shape_categories = load_module("ShapeCategories.lua")
+if type(shape_categories) ~= "table" or type(shape_categories.group) ~= "function" then shape_categories = nil end
+-- load_module returns nil on a failed download or a syntax error, and this is
+-- above the init pcall, so a bare config.x1 threw with the loading spinner still
+-- on screen and its RenderStepped still connected -- no message, no way to clear
+-- it, and _GRAVITY_DESTROY not yet set for a re-execution to clean up.
+if type(config) ~= "table" or type(config.x1) ~= "table" or type(config.x2) ~= "table"
+	or type(plugin_controls) ~= "table" or type(plugin_controls.defaults) ~= "function"
+	or type(custom_shapes) ~= "table" or type(custom_shapes.validate_module) ~= "function"
+	or type(custom_shapes.create) ~= "function" or type(custom_shapes.normalize_source) ~= "function" then
+	if spin_conn then
+		pcall(function() spin_conn:Disconnect() end)
+	end
+	if loading_sg then
+		pcall(function() loading_sg:Destroy() end)
+	end
+	warn("Project Gravity: could not load configuration or shape support -- aborting.")
+	if getgenv()._GRAVITY_SESSION_ID == SESSION_ID then announce_failure("A file did not download. Check your connection, then run it again.") end
+	return
+end
+local x1 = config.x1
+local x2 = config.x2
+x1.S = x2
+
+local local_shapes, loaded_shapes = {}, {}
+local function compile_shape(code, name)
+	if getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then return nil, "Session has ended" end
+	local source, reason = custom_shapes.normalize_source(code)
+	if not source then return nil, reason end
+	local compiled, chunk, err = pcall(loadstring, source, "Shape: " .. name)
+	if not compiled or type(chunk) ~= "function" then
+		return nil, "Lua syntax error: " .. tostring(compiled and err or chunk)
+	end
+	local ran, shape = pcall(chunk)
+	if not ran then return nil, tostring(shape) end
+	local valid, reason = custom_shapes.validate_module(shape)
+	if not valid then return nil, reason end
+	return shape
+end
+
+-- Reading existing plugins does not require permission to create directories.
+-- Validate and cache each module once, including overrides of shipped shapes.
+if type(listfiles) == "function" and type(readfile) == "function" then
+	if type(isfolder) == "function" and type(makefolder) == "function" then
+		local checked, exists = pcall(isfolder, "GravityShapes")
+		if checked and exists == false then pcall(makefolder, "GravityShapes") end
+	end
+	local listed, files = pcall(listfiles, "GravityShapes")
+	if listed and type(files) == "table" then
+		local candidates, names = {}, {}
+		for name in pairs(x2) do names[name:lower()] = name end
+		for _, file in pairs(files) do
+			if type(file) == "string" and (file:lower():match("%.lua$") or file:lower():match("%.txt$")) then
+				candidates[#candidates + 1] = file
+			end
+		end
+		table.sort(candidates) -- stable precedence for duplicate filenames
+		for _, file in ipairs(candidates) do
+			if getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then break end
+			local name = file:match("([^/\\]+)%.[^%.]+$")
+			if name and not loaded_shapes[name] and (not names[name:lower()] or names[name:lower()] == name) then
+				local read_ok, source = pcall(readfile, file)
+				local shape, reason
+				if read_ok then shape, reason = compile_shape(source, name) else reason = source end
+				if getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then break end
+				if shape then
+					local block = x2[name] or {}
+					-- An override owns its declared controls, even when a shipped
+					-- control with the same key used a different type or default.
+					for key, value in pairs(plugin_controls.defaults(shape.Controls)) do block[key] = value end
+					x2[name] = block
+					local_shapes[name], loaded_shapes[name], names[name:lower()] = file, shape, name
+				else
+					warn("Project Gravity: local shape '" .. name .. "' was skipped: " .. tostring(reason))
+				end
+			end
+		end
+	end
+end
+
+-- Copied all the way down, not one level: x1.Keybinds.Shapes is a table inside a
+-- table, and a shallow copy would hand the snapshot the *same* table the user
+-- then edits, so "Reset All Settings" would restore the defaults onto itself and
+-- leave every shape hotkey in place.
+local function copy_table(t)
+	local res = {}
+	for k, v in pairs(t) do
+		if typeof(v) == "table" then
+			res[k] = copy_table(v)
+		else
+			res[k] = v
+		end
+	end
+	return res
+end
+
+local function restore_table(target, source)
+	for key in pairs(target) do if source[key] == nil then target[key] = nil end end
+	for key, value in pairs(source) do
+		if typeof(value) == "table" then
+			if typeof(target[key]) ~= "table" then target[key] = {} end
+			restore_table(target[key], value)
+		else target[key] = value end
+	end
+end
+
+-- Forward-declared so reset_config below can reach x4 at call time. The table
+-- itself is built further down, once every field it carries exists.
+local context
+
+local default_x1 = {}
+for k, v in pairs(x1) do
+	-- S is x2 under another name and Targets holds live Players; reset_config
+	-- skips both, so snapshotting them is pure work.
+	if k ~= "S" and k ~= "Targets" then
+		if typeof(v) == "table" then
+			default_x1[k] = copy_table(v)
+		else
+			default_x1[k] = v
+		end
+	end
+end
+local default_x2 = {}
+for mk, mv in pairs(x2) do
+	default_x2[mk] = {}
+	for sk, sv in pairs(mv) do
+		default_x2[mk][sk] = sv
+	end
+end
+
+-- One shape back to its defaults. The block is changed in place: Part Control
+-- assignments hold a reference to it. Modules registered after the snapshot above
+-- keep their own control defaults.
+local function reset_shape(name)
+	local block = x2[name]
+	if not block then return false end
+	local defaults = default_x2[name]
+	if not defaults then
+		local mod = context and context.loaded_shapes and context.loaded_shapes[name]
+		if type(mod) ~= "table" or type(mod.Controls) ~= "table" then return false end
+		defaults = plugin_controls.defaults(mod.Controls)
+	end
+	restore_table(block, defaults)
+	return true
+end
+
+-- Restores the defaults, then hands the three settings that own live state to the
+-- code that owns them. The generic loop cannot know that Disabled has to go through
+-- x4.apply_disabled (System.lua:1061 calls that "the one entry point"), that a k6
+-- change has to arm the shape transition, or that the Perf_* flags describe things
+-- already done to the game. Assigning them directly left the flag saying one thing
+-- and the world doing another.
+--
+-- context.x4 / x5 are read at call time, not captured: reset_config is built before
+-- either exists.
+local function reset_config()
+	local was_disabled = x1.Disabled
+	local was_shape = x1.k6
+
+	for k, v in pairs(default_x1) do
+		if k ~= "S" and k ~= "Targets" then
+			if typeof(v) == "table" then
+				if typeof(x1[k]) ~= "table" then x1[k] = {} end
+				restore_table(x1[k], v)
+			else
+				x1[k] = v
+			end
+		end
+	end
+	for name in pairs(default_x2) do
+		-- A shipped shape whose settings block was removed at runtime.
+		if not x2[name] then x2[name] = {} end
+	end
+	for name in pairs(x2) do reset_shape(name) end
+	x1.S = x2
+
+	local x4 = context and context.x4
+	-- Disabled: route the transition rather than the flag. apply_disabled re-seats
+	-- every claimed part; skipping it left them holding a whole fall's worth of
+	-- stale smoothing terms, which is the re-seat fling System.lua:1052 describes.
+	if x4 and x4.apply_disabled and was_disabled ~= x1.Disabled then
+		local target = x1.Disabled
+		x1.Disabled = was_disabled
+		pcall(x4.apply_disabled, target)
+	end
+	-- k6: switch_shape owns d.trans_vl, which System.lua:1140 notes cannot be
+	-- derived after the fact because it needs the velocity from before the switch.
+	-- Without it every part jumps between velocity fields in a single frame.
+	if x4 and x4.switch_shape and was_shape ~= x1.k6 then
+		local target = x1.k6
+		x1.k6 = was_shape
+		pcall(x4.switch_shape, target, false)
+	end
+end
+
+local serialization = load_module("math/serialization.lua")
+-- Same reasoning as config.lua above: this is the other hard dependency fetched
+-- outside the init pcall, and settings cannot round-trip without it.
+if not serialization or type(serialization.sanitize) ~= "function" or type(serialization.desanitize) ~= "function" then
+	if spin_conn then
+		pcall(function() spin_conn:Disconnect() end)
+	end
+	if loading_sg then
+		pcall(function() loading_sg:Destroy() end)
+	end
+	warn("Project Gravity: could not load math/serialization.lua -- aborting.")
+	if getgenv()._GRAVITY_SESSION_ID == SESSION_ID then announce_failure("A file did not download. Check your connection, then run it again.") end
+	return
+end
+local sanitize = serialization.sanitize
+local desanitize = serialization.desanitize
+
+local function read_saved(path)
+	if type(isfile) ~= "function" or type(readfile) ~= "function" then return nil end
+	local ok, value = pcall(function()
+		if not isfile(path) then return nil end
+		return HttpService:JSONDecode(readfile(path))
+	end)
+	if ok and type(value) == "table" then return value end
+	if not ok then warn("Project Gravity: could not read " .. path .. ": " .. tostring(value)) end
+end
+
+local function finite(value)
+	return type(value) == "number" and value == value and value > -math.huge and value < math.huge
+end
+
+local function restore_saved(target, saved)
+	for key, value in pairs(saved) do
+		local current, kind = target[key], typeof(value)
+		if typeof(current) == kind then
+			if kind == "table" then
+				restore_saved(current, value)
+			elseif kind == "number" then
+				-- Unlimited force is intentional; other nonfinite saved numbers must
+				-- not reach control arithmetic or the physics solver.
+				if finite(value) or value == current then target[key] = value end
+			elseif kind == "Vector3" then
+				if finite(value.X) and finite(value.Y) and finite(value.Z) then target[key] = value end
+			elseif kind == "Color3" then
+				if finite(value.R) and finite(value.G) and finite(value.B) then target[key] = value end
+			elseif kind == "string" or kind == "boolean" then target[key] = value end
+		end
+	end
+end
+
+local favorites = {}
+local function save_favs()
+	if writefile then
+		pcall(function()
+			writefile("GravityFavorites.json", HttpService:JSONEncode(favorites))
+		end)
+	end
+end
+local function load_favs()
+	for name, value in pairs(read_saved("GravityFavorites.json") or {}) do
+		if type(name) == "string" and type(value) == "boolean" then favorites[name] = value end
+	end
+end
+load_favs()
+
+-- File access for optional modules, with the same checks the settings get.
+local storage = { read = function(path)
+	local saved = read_saved(path)
+	local ok, value = pcall(desanitize, saved or {})
+	return saved and ok and value or nil
+end }
+function storage.encode(value)
+	local ok, text = pcall(function() return HttpService:JSONEncode(sanitize(value)) end)
+	return ok and text or nil
+end
+function storage.decode(text)
+	local ok, value = pcall(function() return desanitize(HttpService:JSONDecode(text)) end)
+	return ok and value or nil
+end
+function storage.write(path, value)
+	local text = type(writefile) == "function" and storage.encode(value)
+	return text and pcall(writefile, path, text) or false
+end
+
+local save_pending = false
+local function save_settings()
+	if not writefile then
+		return
+	end
+	if save_pending then return end
+	save_pending = true
+	task.delay(0.5, function()
+		save_pending = false
+		if getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then return end
+		local success, json = pcall(function()
+			local preferences = {}
+			for key, value in pairs(x1) do
+				-- Exclude aliases and live session state before traversing tables.
+				if key ~= "S" and key ~= "Targets" and key ~= "TgtActive"
+					and key ~= "IsLaunching" and key ~= "Paused" then preferences[key] = value end
+			end
+			return HttpService:JSONEncode({ x1 = sanitize(preferences), x2 = sanitize(x2) })
+		end)
+		if success then
+			pcall(function()
+				writefile("GravitySettings_Auto.json", json)
+			end)
+		else
+			-- Silence here meant settings stopped persisting with no way to tell.
+			warn("Project Gravity: could not encode settings -- not saved. " .. tostring(json))
+		end
+	end)
+end
+
+local function load_settings()
+	local data = read_saved("GravitySettings_Auto.json")
+	if not data then return end
+	local ok, cx1, cx2 = pcall(function()
+		return desanitize(type(data.x1) == "table" and data.x1 or {}),
+			desanitize(type(data.x2) == "table" and data.x2 or {})
+	end)
+	if not ok then warn("Project Gravity: saved settings are invalid; using defaults."); return end
+	cx1.S, cx1.Targets, cx1.TgtActive, cx1.IsLaunching, cx1.Paused = nil, nil, nil, nil, nil
+	-- These are user-defined collections; preserve valid entries beyond defaults.
+	if type(cx1.k5) == "table" then
+		table.clear(x1.k5)
+		for _, tag in ipairs(cx1.k5) do if type(tag) == "string" then x1.k5[#x1.k5 + 1] = tag end end
+		cx1.k5 = nil
+	end
+	if type(cx1.Keybinds) == "table" and type(cx1.Keybinds.Shapes) == "table" then
+		for name, key in pairs(cx1.Keybinds.Shapes) do
+			if type(name) == "string" and type(key) == "string" then x1.Keybinds.Shapes[name] = key end
+		end
+		cx1.Keybinds.Shapes = nil
+	end
+	restore_saved(x1, cx1)
+	restore_saved(x2, cx2)
+end
+load_settings()
+
+-- A settings file can name a shape that no longer ships -- Deflect was folded
+-- into Cursed Technique Red -- and nothing downstream catches that. switch_shape
+-- checks x2 (System.lua), but only for an explicit switch; the startup path calls
+-- get_shape(x1.k6) directly, which warns, returns nil, and leaves shape_f2 nil.
+-- Every claimed part then falls through to ANTI_SLEEP, so the script grabs the
+-- map and does nothing with it, with only a warn to explain why. Falling back to
+-- the default costs one lookup and turns that into a working panel.
+if not x2[x1.k6] then
+	x1.k6 = default_x1.k6
+end
+
+if setfpscap then
+	pcall(function()
+		setfpscap(x1.FPSCap or 60)
+	end)
+end
+
+local function fetch_shape(name)
+	if local_shapes[name] then
+		local read_ok, code = pcall(readfile, local_shapes[name])
+		if read_ok then return compile_shape(code, name) end
+		return nil, "Failed to read local shape file: " .. tostring(code)
+	end
+	local code, reason = safe_http_get(BASE_URL .. "shapes/" .. HttpService:UrlEncode(name) .. ".lua")
+	if code then return compile_shape(code, name) end
+	return nil, reason or "HTTP request failed"
+end
+
+-- The physics loop asks for the current shape every frame and the preloader asks
+-- for all of them, so one name can be wanted several times at once. The first caller
+-- downloads it and the others wait: two copies of a module would each hold their own
+-- state. A failure is not asked for again until its wait has passed, which doubles
+-- each time. Pass retry for a deliberate request, such as a click on the shape.
+local loading_shapes, shape_failures = {}, {}
+local function get_shape(name, retry)
+	if getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then return nil end
+	if type(name) ~= "string" or not x2[name] then return nil end
+	if loaded_shapes[name] then return loaded_shapes[name] end
+	if loading_shapes[name] then
+		local deadline = os.clock() + 30
+		while loading_shapes[name] and os.clock() < deadline do
+			if getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID or not (task and task.wait) then return nil end
+			task.wait()
+		end
+		return loaded_shapes[name]
+	end
+	local failure = shape_failures[name]
+	if failure and not retry and os.clock() < failure.next then return nil end
+	loading_shapes[name] = true
+	local ran, shape, reason = pcall(fetch_shape, name)
+	loading_shapes[name] = nil
+	if not ran then shape, reason = nil, shape end
+	if getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then return nil end
+	if loaded_shapes[name] then return loaded_shapes[name] end -- imported meanwhile
+	if shape then
+		loaded_shapes[name], shape_failures[name] = shape, nil
+		-- The panel was built without this shape's settings; it has them now.
+		if failure and name == x1.k6 and context and context.x5 and context.x5.up and task and task.defer then
+			task.defer(function() if context.x5 and context.x5.up then pcall(context.x5.up) end end)
+		end
+		return shape
+	end
+	local delay = failure and math.min(failure.delay * 2, 60) or 5
+	shape_failures[name] = { delay = delay, next = os.clock() + delay }
+	warn("Failed to load shape: " .. name .. " Error: " .. tostring(reason))
+	return nil
+end
+
+local x6 = {
+	b = nil,
+	c = {},
+	a = setmetatable({}, {__mode = "k"}),
+	o = false,
+	d = false,
+	p = 0,
+	f = 0,
+	n = 0,
+	pi_targets = {},
+	pi_timer = 0,
+	ex_nodes = {},
+	ex_timer = 0,
+	esp_timer = 0,
+	claim_queue = {},
+	active_array = {},
+	run_connections = {},
+	pre = {},
+	pre_buffer = table.create(200),
+	sculptor_selected = setmetatable({}, {__mode = "k"}),
+	sculptor_dragging = false,
+	sculptor_drag_start = nil,
+	sculptor_box_start = nil,
+	sculptor_box = nil,
+	sculptor_highlights = setmetatable({}, {__mode = "k"}),
+	sculptor_preset_ui = nil,
+	pc_selected = setmetatable({}, {__mode = "k"}),
+	pc_highlights = setmetatable({}, {__mode = "k"}),
+	pc_offsets = setmetatable({}, {__mode = "k"}),
+	pc_mods = {},
+	transition_time = 0,
+	transition_dur = 2,
+	f1_connections = {},
 }
 
-if not isfolder("[NDS] VANGUARD") then
-    makefolder("[NDS] VANGUARD")
+loading_text.Text = "LOADING SHAPES"
+get_shape(x1.k6)
+
+coroutine.wrap(function()
+	-- Favourites, then the open tab, then the rest: the shapes most likely to be
+	-- picked next are ready first instead of in table order.
+	local wanted, rank = {}, {}
+	for name in pairs(x2) do
+		wanted[#wanted + 1] = name
+		local filed = shape_categories and shape_categories.category(name)
+		rank[name] = favorites[name] and 1 or (filed == x1.ShapeCategory and 2) or 3
+	end
+	table.sort(wanted, function(a, b)
+		if rank[a] ~= rank[b] then return rank[a] < rank[b] end
+		return a < b
+	end)
+	-- A few at a time: one by one, the last shape was ready half a minute in.
+	local position = 0
+	local function worker()
+		while true do
+			-- Stop if the session was torn down or superseded while waiting. This
+			-- easily outlives a re-execution, and anything it loaded afterwards
+			-- would never be cleaned up.
+			if x6.torn_down or getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then return end
+			position = position + 1
+			local name = wanted[position]
+			if not name then return end
+			if not loaded_shapes[name] then
+				pcall(get_shape, name)
+				pause(0.05)
+			end
+		end
+	end
+	for _ = 1, 4 do coroutine.wrap(worker)() end
+end)()
+
+-- One motion vocabulary for the whole interface. Every tween in UI.lua and
+-- UI_elements.lua pulls from here, so "how does a hover feel" is answered in one
+-- place instead of by whichever TweenInfo happened to get pasted at the call
+-- site -- which is how the same hover ended up at 0.2s in one file and 0.15s in
+-- another, and how a dozen calls ended up on bare TweenInfo.new(t) (Quad/Out by
+-- Roblox default) that reads sluggish next to a deliberate curve.
+--
+-- The scale is intentionally coarse. Interactions that should feel instant
+-- (hover, press) sit under 0.12s, because past roughly 0.15s a pointer response
+-- stops reading as feedback and starts reading as lag. Structural motion
+-- (windows, panels) is slower because it is telling you where something came
+-- from. Anything that moves a large distance gets Quint/Out, which covers most
+-- of the ground early and settles softly; anything that should feel physical
+-- gets Back, which overshoots slightly.
+local ANIM = {
+	-- Pointer feedback. Fast enough to feel attached to the cursor.
+	HOVER = TweenInfo.new(0.11, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+	-- Press is faster than release: the push should feel immediate, the return
+	-- can relax. Asymmetry here is what makes a button feel clicky.
+	PRESS = TweenInfo.new(0.06, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+	RELEASE = TweenInfo.new(0.16, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+	-- A toggle knob is a physical object; Back sells the travel.
+	TOGGLE = TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+	-- Colour has no momentum, so easing it with a curve that overshoots looks
+	-- wrong. Plain and quick.
+	TINT = TweenInfo.new(0.13, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+	-- Follows the cursor during a drag, so it has to be nearly immediate or the
+	-- knob lags behind the pointer.
+	SLIDE = TweenInfo.new(0.07, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+	-- Structural motion.
+	OPEN = TweenInfo.new(0.34, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+	OPEN_POP = TweenInfo.new(0.42, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+	CLOSE = TweenInfo.new(0.19, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+	CLOSE_POP = TweenInfo.new(0.19, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+	-- Panel collapse choreography.
+	ROLL = TweenInfo.new(0.32, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+	FOLD = TweenInfo.new(0.36, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+	UNFOLD = TweenInfo.new(0.42, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+	-- Setting-driven rescale: no character wanted, just get there.
+	RESCALE = TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+}
+
+context = {
+	session_id = SESSION_ID,
+	v1 = v1,
+	v2 = v2,
+	v3 = v3,
+	v4 = v4,
+	v5 = v5,
+	v6 = v6,
+	v7 = v7,
+	v8 = v8,
+	v9 = v9,
+	x1 = x1,
+	x2 = x2,
+	x6 = x6,
+	x9 = x9,
+	favorites = favorites,
+	save_favs = save_favs,
+	save_settings = save_settings,
+	get_shape = get_shape,
+	plugin_controls = plugin_controls,
+	shape_categories = shape_categories,
+	local_shapes = local_shapes,
+	loaded_shapes = loaded_shapes,
+	load_module = load_module,
+	is_mobile = is_mobile,
+	SUB_DIR = SUB_DIR,
+	reset_config = reset_config,
+	reset_shape = reset_shape,
+	storage = storage,
+	ANIM = ANIM,
+}
+
+local function destroy()
+	if x6.destroying then return end
+	x6.destroying = true
+	x6.o, x6.d = false, false
+	x1.IsLaunching = false
+	-- Read by the preload coroutine below, which task.waits its way through every
+	-- shape and cannot otherwise be stopped: without this it keeps fetching and
+	-- writing into loaded_shapes after teardown, and anything it adds after the
+	-- cleanup sweep further down is never cleaned up at all.
+	x6.torn_down = true
+	if x6.vehicle_slots then x6.vehicle_slots.stop() end
+	x6.vehicle_folder, x6.vehicle_slots = nil, nil
+	if context.x8 and context.x8.unbind_all then pcall(context.x8.unbind_all) end
+	if context.x4 and context.x4.restore_environment then pcall(context.x4.restore_environment) end
+	if context.x5 and context.x5.restore_perf then pcall(context.x5.restore_perf) end
+	if x6.mobile_cleanup then pcall(x6.mobile_cleanup) end
+	if spin_conn then
+		pcall(function() spin_conn:Disconnect() end)
+		spin_conn = nil
+	end
+	if loading_sg then
+		pcall(function() loading_sg:Destroy() end)
+		loading_sg = nil
+	end
+	for i = #x6.c, 1, -1 do
+		pcall(function() x6.c[i]:Disconnect() end)
+		x6.c[i] = nil
+	end
+	for i = #x6.run_connections, 1, -1 do
+		pcall(function() x6.run_connections[i]:Disconnect() end)
+		x6.run_connections[i] = nil
+	end
+	-- The third list. f1() disconnects the previous generation on every rebuild, so
+	-- this is bounded at one per session -- but that last one is a live Heartbeat
+	-- holding the whole f1 closure, and nothing here was releasing it.
+	if x6.f1_connections then
+		for i = #x6.f1_connections, 1, -1 do
+			pcall(function() x6.f1_connections[i]:Disconnect() end)
+			x6.f1_connections[i] = nil
+		end
+	end
+	-- SelectionBoxes the sculptor parented onto world parts. No shape owns them
+	-- (Sculptor has no cleanup) so the sweep below cannot reach them, and the next
+	-- session starts with a fresh table that has no record of them -- so if they
+	-- are not destroyed here they are in the world permanently.
+	if x6.sculptor_clear then
+		pcall(x6.sculptor_clear)
+	elseif x6.sculptor_highlights then
+		for _, hl in pairs(x6.sculptor_highlights) do
+			pcall(function() hl:Destroy() end)
+		end
+		table.clear(x6.sculptor_highlights)
+	end
+	-- Overrides first: pc_clear only drops the selection, so without this the
+	-- parts keep pc_mode/pc_mod pointing at a module that is about to be torn
+	-- down. Releasing walks x6.a, so it also catches parts that were assigned
+	-- and then deselected.
+	if x6.pc_release_all then
+		pcall(x6.pc_release_all)
+	end
+	-- The formation preview's ghost markers. They live in a Folder inside the core's
+	-- AS holder, which the sweep further down destroys anyway -- but that makes their
+	-- removal incidental to something else, and this path runs on re-execution, where
+	-- anything left behind is left behind permanently.
+	if x6.preview_clear then
+		pcall(x6.preview_clear)
+	end
+	if x6.pc_clear then
+		pcall(x6.pc_clear)
+	elseif x6.pc_highlights then
+		for _, hl in pairs(x6.pc_highlights) do
+			pcall(function() hl:Destroy() end)
+		end
+		table.clear(x6.pc_highlights)
+	end
+	if x6.sculptor_selected then
+		table.clear(x6.sculptor_selected)
+	end
+	if x6.pc_selected then
+		table.clear(x6.pc_selected)
+	end
+	if x6.pc_offsets then
+		table.clear(x6.pc_offsets)
+	end
+	x6.pc_active = false
+	if x6.pc_box then
+		pcall(function() x6.pc_box:Destroy() end)
+		x6.pc_box = nil
+	end
+	if x6.sculptor_box then
+		pcall(function() x6.sculptor_box:Destroy() end)
+		x6.sculptor_box = nil
+	end
+	-- Shapes that own an instance hand it back here. Every loaded shape is asked,
+	-- not just the current one, because this is the teardown that runs when the
+	-- script is re-executed and the shape may have been switched since.
+	for _, mod in pairs(loaded_shapes) do
+		if type(mod) == "table" and mod.cleanup then
+			pcall(mod.cleanup, x6, x1)
+		end
+	end
+	for p, d in pairs(x6.a) do
+		if d then
+			-- Restore pooled, temporarily unparented parts too. One failed property
+			-- write must not leave its velocity actuator alive.
+			pcall(function() p.CanCollide = d.original_can_collide end)
+			pcall(function() p.Anchored = d.original_anchored end)
+			pcall(function() p.CustomPhysicalProperties = d.original_properties end)
+			for _, instance in pairs({ d.at, d.lv, d.av }) do
+				pcall(function() instance:Destroy() end)
+			end
+		end
+	end
+	x6.a = setmetatable({}, {__mode = "k"})
+	table.clear(x6.active_array)
+	table.clear(x6.claim_queue)
+	table.clear(x6.pre)
+	x6.n = 0
+	if context.x4 and context.x4.clear_target_markers then pcall(context.x4.clear_target_markers) end
+	-- Keep the exact owned folder even if a game reparents or renames the core.
+	local core, holder = x6.b, x6.core_folder
+	x6.b, x6.core_folder = nil, nil
+	if core then pcall(function() core:Destroy() end) end
+	if holder then pcall(function() holder:Destroy() end) end
+	if x6.sg then
+		pcall(function() x6.sg:Destroy() end)
+		x6.sg = nil
+	end
+	if context.x5 then context.x5.g, context.x5.up = nil, nil end
+	-- Only clear the handles if they are still ours. A superseded session tears
+	-- itself down after a newer one has already registered, so clearing
+	-- unconditionally would deregister the session that is actually running and
+	-- leave the next re-execution with nothing to call.
+	if getgenv()._GRAVITY_SESSION_ID == SESSION_ID then
+		getgenv()._GRAVITY_SESSION_ID = nil
+		getgenv()._GRAVITY_DESTROY = nil
+	end
+	if getgenv()._GRAVITY_CONTEXT == context then getgenv()._GRAVITY_CONTEXT = nil end
 end
 
-function RESET_SETTINGS()
-    local data = {}
-    for key, value in pairs(VG_SETTINGS) do
-        data[key] = value
-    end
-    return data
-end
-
-function EDIT_SETTING(data)
-    pcall(function()
-        writefile(SETTINGS_PATH, HTTP:JSONEncode(data))
-    end)
-end
-
-function READ_SETTING()
-    local success, data = pcall(function()
-        if not isfile(SETTINGS_PATH) then return nil end
-        return HTTP:JSONDecode(readfile(SETTINGS_PATH))
-    end)
-
-    if not success or type(data) ~= "table" then
-        data = RESET_SETTINGS()
-        EDIT_SETTING(data)
-        return data
-    end
-
-    local changed = false
-    for key, default in pairs(VG_SETTINGS) do
-        if data[key] == nil or type(data[key]) ~= type(default) then
-            data[key] = default
-            changed = true
-        end
-    end
-
-    if changed then EDIT_SETTING(data) end
-    return data
-end
-
-function SET_SETTING(key, value)
-    local default = VG_SETTINGS[key]
-    if default == nil or type(value) ~= type(default) then return end
-
-    local data = READ_SETTING()
-    data[key] = value
-    EDIT_SETTING(data)
-end
-
-function GET_SETTING(key)
-    if VG_SETTINGS[key] == nil then return nil end
-    return READ_SETTING()[key]
-end
-
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
-
-VG_SOUND = Instance.new("Sound")
-VG_SOUND.Looped = false
-VG_SOUND.Volume = 1
-VG_SOUND.Parent = CORE
-
-function Sound(id)
-    VG_SOUND:Stop()
-    VG_SOUND.SoundId = "rbxassetid://" .. tostring(id)
-    VG_SOUND:Play()
-end
-
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
-
-notifyId = 0
-currentNotification = nil
-
-function Notify(title, text, duration)
-    if type(title) ~= "string" then
-        title = tostring(title or "")
-    end
-
-    if type(text) ~= "string" then
-        text = tostring(text or "")
-    end
-
-    if type(duration) ~= "number" then
-        duration = 1
-    end
-
-    notifyId += 1
-    local thisId = notifyId
-
-    local notifGui = CORE:FindFirstChild("NotifGui")
-    if not notifGui then
-        notifGui = Instance.new("ScreenGui")
-        notifGui.Name = "NotifGui"
-        notifGui.ResetOnSpawn = false
-        notifGui.IgnoreGuiInset = true
-        notifGui.Parent = CORE
-    end
-
-    if currentNotification and currentNotification.Parent then
-        currentNotification:Destroy()
-        currentNotification = nil
-    end
-
-    local frame = Instance.new("ImageButton")
-    frame.Size = UDim2.new(0, 0, 0, 0)
-    frame.Position = UDim2.new(0.5, 0, 0.2, -10)
-    frame.AnchorPoint = Vector2.new(0.5, 0)
-    frame.BackgroundColor3 = ROBLOX.BackgroundColor3
-    frame.BackgroundTransparency = ROBLOX.BackgroundTransparency
-    frame.BorderSizePixel = 0
-    frame.AutomaticSize = Enum.AutomaticSize.Y
-    frame.Image = ""
-    frame.Parent = notifGui
-
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(0, 12)
-    corner.Parent = frame
-
-    local stroke = Instance.new("UIStroke")
-    stroke.Thickness = 0
-    stroke.Color = Color3.fromRGB(255, 255, 255)
-    stroke.Transparency = 0.2
-    stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-    stroke.Parent = frame
-
-    local padding = Instance.new("UIPadding")
-    padding.PaddingTop = UDim.new(0, 8)
-    padding.PaddingBottom = UDim.new(0, 10)
-    padding.PaddingLeft = UDim.new(0, 12)
-    padding.PaddingRight = UDim.new(0, 12)
-    padding.Parent = frame
-
-    local titleLabel = Instance.new("TextLabel")
-    titleLabel.Size = UDim2.new(1, 0, 0, 25)
-    titleLabel.BackgroundTransparency = 1
-    titleLabel.Text = title
-    titleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-    titleLabel.FontFace = Font.new("rbxasset://fonts/families/BuilderSans.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-    titleLabel.TextScaled = true
-    titleLabel.TextXAlignment = Enum.TextXAlignment.Center
-    titleLabel.TextYAlignment = Enum.TextYAlignment.Center
-    titleLabel.Parent = frame
-
-    local textLabel = Instance.new("TextLabel")
-    textLabel.Size = UDim2.new(1, 0, 0, 0)
-    textLabel.Position = UDim2.new(0, 0, 0, 30)
-    textLabel.BackgroundTransparency = 1
-    textLabel.TextColor3 = Color3.fromRGB(213, 215, 221)
-    textLabel.FontFace = Font.new("rbxasset://fonts/families/BuilderSans.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
-    textLabel.AutomaticSize = Enum.AutomaticSize.Y
-    textLabel.TextWrapped = true
-    textLabel.TextSize = 15
-    textLabel.Text = ""
-    textLabel.TextTransparency = 1
-    textLabel.TextXAlignment = Enum.TextXAlignment.Center
-    textLabel.TextYAlignment = Enum.TextYAlignment.Center
-    textLabel.Parent = frame
-
-    local progressBackground = Instance.new("Frame")
-    progressBackground.Name = "ProgressBackground"
-    progressBackground.Size = UDim2.new(1, 0, 0, 3)
-    progressBackground.Position = UDim2.new(0, 0, 1, 4)
-    progressBackground.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-    progressBackground.BackgroundTransparency = 0.9
-    progressBackground.BorderSizePixel = 0
-    progressBackground.Parent = frame
-
-    local progressCorner = Instance.new("UICorner")
-    progressCorner.CornerRadius = UDim.new(1, 0)
-    progressCorner.Parent = progressBackground
-
-    local progressBar = Instance.new("Frame")
-    progressBar.Name = "ProgressBar"
-    progressBar.Size = UDim2.new(1, 0, 1, 0)
-    progressBar.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-    progressBar.BorderSizePixel = 0
-    progressBar.Parent = progressBackground
-
-    local progressCorner2 = Instance.new("UICorner")
-    progressCorner2.CornerRadius = UDim.new(1, 0)
-    progressCorner2.Parent = progressBar
-
-    currentNotification = frame
-
-    frame.Size = UDim2.new(0, 0, 0, 60)
-    frame.BackgroundTransparency = 1
-    stroke.Transparency = 1
-
-    local tweenGrow = TS:Create(
-        frame,
-        TweenInfo.new(0.5, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
-        {
-            Size = UDim2.new(0.42, 0, 0, 60),
-            BackgroundTransparency = 0.05
-        }
-    )
-
-    local tweenStroke = TS:Create(
-        stroke,
-        TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-        {
-            Transparency = 0.2
-        }
-    )
-
-    local progressTween = TS:Create(
-        progressBar,
-        TweenInfo.new(duration, Enum.EasingStyle.Linear),
-        {
-            Size = UDim2.new(0, 0, 1, 0)
-        }
-    )
-
-    tweenGrow:Play()
-    task.wait(0.08)
-
-    stroke.Thickness = 1.5
-    tweenStroke:Play()
-
-    textLabel.Text = text
-
-    TS:Create(
-        textLabel,
-        TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-        {
-            TextTransparency = 0
-        }
-    ):Play()
-
-    progressTween:Play()
-
-    local removing = false
-
-    local function removeNotification()
-        if removing then return end
-        removing = true
-
-        if not frame or not frame.Parent then return end
-
-        progressTween:Cancel()
-
-        TS:Create(
-            progressBar,
-            TweenInfo.new(0.3, Enum.EasingStyle.Linear),
-            {
-                Size = UDim2.new(0, 0, 1, 0)
-            }
-        ):Play()
-
-        task.wait(0.3)
-
-        titleLabel.Text = ""
-        textLabel.Text = ""
-        progressBackground.BackgroundTransparency = 1
-
-        local frameStroke = frame:FindFirstChildOfClass("UIStroke")
-        if frameStroke then
-            frameStroke:Destroy()
-        end
-
-        local tweenShrinkX = TS:Create(
-            frame,
-            TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
-            {
-                Size = UDim2.new(0, 0, 0, frame.Size.Y.Offset)
-            }
-        )
-
-        tweenShrinkX:Play()
-
-        tweenShrinkX.Completed:Connect(function()
-            if not frame.Parent then return end
-
-            local tweenShrinkY = TS:Create(
-                frame,
-                TweenInfo.new(0.2, Enum.EasingStyle.Back, Enum.EasingDirection.In),
-                {
-                    Size = UDim2.new(0, 0, 0, 0)
-                }
-            )
-
-            tweenShrinkY:Play()
-
-            tweenShrinkY.Completed:Connect(function()
-                if frame then
-                    frame:Destroy()
-                end
-
-                if currentNotification == frame then
-                    currentNotification = nil
-                end
-            end)
-        end)
-    end
-
-    frame.MouseButton1Click:Connect(function()
-        removeNotification()
-    end)
-
-    task.delay(duration, function()
-        if thisId ~= notifyId then return end
-        removeNotification()
-    end)
-end
-
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
-
-VG_SG = Instance.new("ScreenGui")
-VG_SG.IgnoreGuiInset = true
-VG_SG.ResetOnSpawn = false
-VG_SG.Parent = CORE
-
-VG_BUTTON_HOLDER = Instance.new("Frame")
-VG_BUTTON_HOLDER.Name = HTTP:GenerateGUID(false) .. "_" .. math.random(100000, 999999)
-VG_BUTTON_HOLDER.Size = ROBLOX.Size
-VG_BUTTON_HOLDER.Position = UDim2.new(1, 8, 0, 0)
-VG_BUTTON_HOLDER.BackgroundColor3 = ROBLOX.BackgroundColor3
-VG_BUTTON_HOLDER.BackgroundTransparency = ROBLOX.BackgroundTransparency
-VG_BUTTON_HOLDER.Parent = UNIBAR
-Instance.new("UICorner", VG_BUTTON_HOLDER).CornerRadius = UDim.new(1, 0)
-
-VG_BUTTON = Instance.new("ImageButton")
-VG_BUTTON.AnchorPoint = Vector2.new(0.5, 0.5)
-VG_BUTTON.Position = UDim2.new(0.5, 0, 0.5, 0)
-VG_BUTTON.Size = UDim2.fromOffset(35, 35)
-VG_BUTTON.BackgroundColor3 = Color3.fromRGB(208, 217, 251)
-VG_BUTTON.BackgroundTransparency = 1
-VG_BUTTON.BorderSizePixel = 0
-VG_BUTTON.AutoButtonColor = false
-VG_BUTTON.Parent = VG_BUTTON_HOLDER
-Instance.new("UICorner", VG_BUTTON).CornerRadius = UDim.new(1, 0)
-
-VG_ICON = Instance.new("ImageLabel")
-VG_ICON.AnchorPoint = Vector2.new(0.5, 0.5)
-VG_ICON.Size = UDim2.new(0.6, 0, 0.6, 0)
-VG_ICON.Position = UDim2.new(0.5, 0, 0.5, 0)
-VG_ICON.BackgroundTransparency = 1
-VG_ICON.Image = "rbxassetid://120650226928899"
-VG_ICON.Parent = VG_BUTTON
-
-VG_MENU = Instance.new("Frame")
-VG_MENU.AnchorPoint = Vector2.new(0.5, 0.5)
-VG_MENU.Name = HTTP:GenerateGUID(false) .. "_" .. math.random(100000, 999999)
-VG_MENU.Size = UDim2.new(0.620, 0, 0.620, 0)
-VG_MENU.Position = UDim2.new(0.5, 0, 0.55, -20)
-VG_MENU.SizeConstraint = Enum.SizeConstraint.RelativeXY
-VG_MENU.BackgroundColor3 = ROBLOX.BackgroundColor3
-VG_MENU.BackgroundTransparency = ROBLOX.BackgroundTransparency
-VG_MENU.BorderSizePixel = 0
-VG_MENU.Visible = true
-VG_MENU.ClipsDescendants = true
-VG_MENU.Parent = VG_SG
-Instance.new("UICorner", VG_MENU).CornerRadius = UDim.new(0.05, 0)
-
-VG_TOP = Instance.new("Frame")
-VG_TOP.Size = UDim2.new(1, 0, 0, 40)
-VG_TOP.BackgroundTransparency = 1
-VG_TOP.BorderSizePixel = 0
-VG_TOP.Parent = VG_MENU
-
-VG_CLOSE = Instance.new("ImageButton")
-VG_CLOSE.Size = UDim2.new(0, 20, 0, 20)
-VG_CLOSE.Position = UDim2.new(0, 9, 0.5, -12)
-VG_CLOSE.BackgroundTransparency = 1
-VG_CLOSE.BorderSizePixel = 0
-VG_CLOSE.Image = "rbxasset://textures/ui/InspectMenu/x.png"
-VG_CLOSE.Parent = VG_TOP
-
-VG_TITLE = Instance.new("TextLabel")
-VG_TITLE.AnchorPoint = Vector2.new(0.5, 0.5)
-VG_TITLE.Size = UDim2.new(0.6, 0, 1, 0)
-VG_TITLE.Position = UDim2.new(0.5, 0, 0.5, 0)
-VG_TITLE.BackgroundTransparency = 1
-VG_TITLE.BorderSizePixel = 0
-VG_TITLE.Text = "NATURAL DISASTER | VANGUARD"
-VG_TITLE.TextColor3 = Color3.new(1, 1, 1)
-VG_TITLE.TextScaled = true
-VG_TITLE.FontFace = Font.new("rbxasset://fonts/families/BuilderSans.json", Enum.FontWeight.Bold)
-VG_TITLE.Parent = VG_TOP
-
-VG_SCROLL = Instance.new("ScrollingFrame")
-VG_SCROLL.Size = UDim2.new(1, 0, 1, -53)
-VG_SCROLL.Position = UDim2.new(0, 0, 0.2, -2)
-VG_SCROLL.BackgroundTransparency = 1
-VG_SCROLL.ScrollBarThickness = 0
-VG_SCROLL.AutomaticCanvasSize = Enum.AutomaticSize.Y
-VG_SCROLL.BorderSizePixel = 0
-VG_SCROLL.Parent = VG_MENU
-
-VG_PAD = Instance.new("UIPadding")
-VG_PAD.PaddingTop = UDim.new(0, 5)
-VG_PAD.PaddingBottom = UDim.new(0, 3)
-VG_PAD.Parent = VG_SCROLL
-
-VG_LAY = Instance.new("UIListLayout")
-VG_LAY.FillDirection = Enum.FillDirection.Vertical
-VG_LAY.SortOrder = Enum.SortOrder.LayoutOrder
-VG_LAY.Padding = UDim.new(0, 1)
-VG_LAY.Parent = VG_SCROLL
-
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
-
-VG_TWEEN = nil
-
-function OPEN_VG()
-    if VG_TWEEN then VG_TWEEN:Cancel(); VG_TWEEN = nil end
-
-    if VG_MENU.Visible then
-        VG_ICON.Image = "rbxassetid://91221760435176"
-        local tween = TS:Create(VG_MENU, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.In), {
-            Size = UDim2.new(0, 0, 0, 0)
-        })
-        VG_TWEEN = tween
-        tween:Play()
-        tween.Completed:Once(function()
-            if VG_TWEEN == tween then
-                VG_MENU.Visible = false
-                VG_TWEEN = nil
-            end
-        end)
-    else
-        VG_ICON.Image = "rbxassetid://120650226928899"
-        VG_MENU.Visible = true
-        VG_MENU.Size = UDim2.new(0, 0, 0, 0)
-        VG_TWEEN = TS:Create(VG_MENU, TweenInfo.new(0.55, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
-            Size = UDim2.new(0.620, 0, 0.620, 0)
-        })
-        VG_TWEEN:Play()
-    end
-end
-
-VG_BUTTON.MouseEnter:Connect(function()
-    VG_BUTTON.BackgroundTransparency = 0.880
+context.destroy = destroy
+getgenv()._GRAVITY_DESTROY = destroy
+
+local success, err = pcall(function()
+	loading_text.Text = "LOADING INTERFACE"
+	local UI_builder = load_module("UI.lua")
+	if not UI_builder then error("Failed to load UI") end
+	if x6.torn_down then return end
+	local x5 = UI_builder(context)
+	if x6.torn_down then return end
+	context.x5 = x5
+
+	loading_text.Text = "LOADING ENGINE"
+	local system_builder = load_module("System.lua")
+	if not system_builder then error("Failed to load System") end
+	if x6.torn_down then return end
+	local sys = system_builder(context)
+	if x6.torn_down then return end
+	local x4 = sys.x4
+	local x8 = sys.x8
+	context.x4 = x4
+	-- The UI reaches back into x8 to rebind hotkeys, so it has to be in the
+	-- context before x5.st() builds the panel below.
+	context.x8 = x8
+	local controls_builder = load_module("RuntimeControls.lua")
+	if not controls_builder then error("Failed to load RuntimeControls") end
+	if x6.torn_down then return end
+	context.controls = controls_builder(context)
+	if x6.torn_down then return end
+	context.custom_shapes = custom_shapes.create(context)
+
+	-- Optional: without it the panel simply has no Setups page.
+	local setups = load_module("Setups.lua")
+	if x6.torn_down then return end
+	if type(setups) == "table" and setups.create then
+		local ok, result = pcall(setups.create, context)
+		if ok then context.setups = result else warn("Project Gravity: saved setups are unavailable: " .. tostring(result)) end
+	end
+
+	x4.f3()
+	x8.i()
+	if x6.torn_down then return end
+	x5.st()
+
+	if BRANCH ~= "main" then x8.notify("Test build", "Running the " .. BRANCH .. " branch.", 5) end
+
+	-- A saved k6 can already name a testing shape, in which case it is active
+	-- without the user having picked it this session and none of the switch paths
+	-- ever fire. Announcing it here is the whole point of the notice: the case
+	-- where you did not choose the shape is the one where you most need telling.
+	local startup_shape = get_shape(x1.k6)
+	if startup_shape and startup_shape.Testing then
+		x8.notify("Testing", tostring(x1.k6) .. " is still in testing.", 4)
+	end
 end)
 
-VG_BUTTON.MouseLeave:Connect(function()
-    VG_BUTTON.BackgroundTransparency = 1
-end)
-
-VG_BUTTON.MouseButton1Click:Connect(function()
-    if GUISERVICE.MenuIsOpen then return end
-    OPEN_VG()
-    Sound("14243105702")
-end)
-
-VG_CLOSE.MouseButton1Click:Connect(function()
-    OPEN_VG()
-    Sound("14243105702")
-end)
-
-GUISERVICE.MenuOpened:Connect(function()
-    if VG_MENU.Visible then OPEN_VG() end
-end)
-
-ROBLOX:GetPropertyChangedSignal("Size"):Connect(function()
-    VG_BUTTON_HOLDER.Size = ROBLOX.Size
-end)
-
-function ADD_SEPARATOR(name)
-    local separator = Instance.new("Frame")
-    separator.Size = UDim2.new(1, 0, 0, 17)
-    separator.BackgroundColor3 = Color3.fromRGB(208, 217, 251)
-    separator.BackgroundTransparency = 1
-    separator.Parent = VG_SCROLL
-
-    local label = Instance.new("TextLabel")
-    label.Size = UDim2.new(1, -11, 1, 0)
-    label.Position = UDim2.new(0, 5, 0, 0)
-    label.BackgroundTransparency = 1
-    label.BorderSizePixel = 0
-    label.Text = name
-    label.FontFace = Font.new("rbxasset://fonts/families/BuilderSans.json")
-    label.TextColor3 = Color3.fromRGB(213, 215, 221)
-    label.TextScaled = true
-    label.Parent = separator
-
-    local stroke = Instance.new("UIStroke")
-    stroke.Color = Color3.fromRGB(61, 62, 65)
-    stroke.Thickness = 1
-    stroke.Parent = separator
+-- Guarded, and nil-checked. destroy() nils these same two upvalues, and it is
+-- reachable from another thread the whole time the pcall above is yielding on its
+-- HTTP fetches: a re-execution calls this session's _GRAVITY_DESTROY (line 5), so
+-- the old thread used to resume here and throw on a nil spin_conn -- outside every
+-- pcall, which meant the lines below never ran and the superseded session was
+-- never torn down at all.
+if spin_conn then
+	pcall(function() spin_conn:Disconnect() end)
+	spin_conn = nil
+end
+if loading_sg then
+	pcall(function() loading_sg:Destroy() end)
+	loading_sg = nil
 end
 
-function ADD_OPTION(icon, name, callback)
-    local enabled = false
-    local option = Instance.new("ImageButton")
-    option.Size = UDim2.new(1, 0, 0, 40)
-    option.BackgroundColor3 = Color3.fromRGB(208, 217, 251)
-    option.BackgroundTransparency = 1
-    option.AutoButtonColor = false
-    option.Parent = VG_SCROLL
-
-    local optionIcon = Instance.new("ImageLabel")
-    optionIcon.Size = UDim2.new(0, 20, 0, 20)
-    optionIcon.Position = UDim2.new(0, 10, 0, 10)
-    optionIcon.BackgroundTransparency = 1
-    optionIcon.Image = "rbxassetid://" .. tostring(icon)
-    optionIcon.Parent = option
-
-    local optionName = Instance.new("TextLabel")
-    optionName.Size = UDim2.new(0.5, 0, 0, 30)
-    optionName.Position = UDim2.new(0, 42, 0, 5)
-    optionName.BackgroundTransparency = 1
-    optionName.BorderSizePixel = 0
-    optionName.Text = name
-    optionName.FontFace = Font.new("rbxasset://fonts/families/BuilderSans.json")
-    optionName.TextColor3 = Color3.fromRGB(213, 215, 221)
-    optionName.TextSize = 17
-    optionName.TextXAlignment = Enum.TextXAlignment.Left
-    optionName.Parent = option
-
-    local toggle = Instance.new("ImageButton")
-    toggle.Size = UDim2.new(0, 47, 0, 22)
-    toggle.Position = UDim2.new(1, -53, 0, 9)
-    toggle.BackgroundColor3 = Color3.fromRGB(90, 90, 90)
-    toggle.BackgroundTransparency = 0.7
-    toggle.AutoButtonColor = false
-    toggle.Parent = option
-
-    local ball = Instance.new("Frame")
-    ball.Size = UDim2.new(0, 16, 0, 16)
-    ball.Position = UDim2.new(0, 3, 0, 3)
-    ball.BackgroundColor3 = Color3.new(1, 1, 1)
-    ball.Parent = toggle
-    Instance.new("UICorner", toggle).CornerRadius = UDim.new(1, 0)
-    Instance.new("UICorner", ball).CornerRadius = UDim.new(1, 0)
-
-    local toggleStroke = Instance.new("UIStroke")
-    toggleStroke.Color = Color3.fromRGB(213, 215, 221)
-    toggleStroke.Thickness = 0.5
-    toggleStroke.Parent = toggle
-
-    local optionStroke = Instance.new("UIStroke")
-    optionStroke.Color = Color3.fromRGB(61, 62, 65)
-    optionStroke.Thickness = 1
-    optionStroke.Parent = option
-
-    local anim = TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-    local function ToggleClick(state)
-        state = state == true
-        if enabled == state then return end
-        enabled = state
-
-        TS:Create(ball, anim, {Position = enabled and UDim2.new(0, 28, 0, 3) or UDim2.new(0, 3, 0, 3)}):Play()
-        TS:Create(toggle, anim, {
-            BackgroundColor3 = enabled and Color3.fromRGB(51, 95, 254) or Color3.fromRGB(90, 90, 90),
-            BackgroundTransparency = enabled and 0 or 0.7
-        }):Play()
-
-        if typeof(callback) == "function" then callback(enabled) end
-    end
-
-    toggle.MouseButton1Click:Connect(function()
-        Sound("14243105581")
-        ToggleClick(not enabled)
-    end)
-    option.MouseEnter:Connect(function()
-        option.BackgroundTransparency = 0.88
-        Sound("421058925")
-    end)
-    option.MouseLeave:Connect(function()
-        option.BackgroundTransparency = 1
-    end)
-
-    return option, ToggleClick
+-- Another execution took over while this one was still loading. Everything this
+-- session built has to go; destroy() now leaves the newer session's handles alone.
+if getgenv()._GRAVITY_SESSION_ID ~= SESSION_ID then
+	pcall(destroy)
+	warn("Project Gravity: a newer execution took over during load; this one stopped.")
+	return
 end
 
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
-
-VG_SETHIDDEN = sethiddenproperty or sethiddenprop
-VG_SETSIMRADIUS = setsimulationradius
-
-function VG_OWNER_PARTS()
-    pcall(function() settings().Physics.AllowSleep = false end)
-    LOCAL_PLAYER.ReplicationFocus = WORKSPACE
-
-    pcall(function() LOCAL_PLAYER.MaximumSimulationRadius = math.huge end)
-    if VG_SETHIDDEN then
-        pcall(VG_SETHIDDEN, LOCAL_PLAYER, "MaxSimulationRadius", math.huge)
-        pcall(VG_SETHIDDEN, LOCAL_PLAYER, "SimulationRadius", math.huge)
-    end
-    if VG_SETSIMRADIUS then pcall(VG_SETSIMRADIUS, 900000000, 9000000000) end
-
-    for _, other in ipairs(PLAYERS:GetPlayers()) do
-        if other ~= LOCAL_PLAYER then
-            pcall(function() other.MaximumSimulationRadius = 0 end)
-            if VG_SETHIDDEN then
-                pcall(VG_SETHIDDEN, other, "MaxSimulationRadius", 0)
-                pcall(VG_SETHIDDEN, other, "SimulationRadius", 0)
-            end
-        end
-    end
+if not success then
+	destroy()
+	warn("Project Gravity Initialization Failed: " .. tostring(err))
+	announce_failure(tostring(err):sub(1, 120) .. ". Check your connection, then run it again.")
+else
+	getgenv()._GRAVITY_SESSION_ID = SESSION_ID
+	-- Live integration handle. Consumers resolve it for each action so a reload
+	-- or unload cannot leave them controlling the previous Gravity session.
+	getgenv()._GRAVITY_CONTEXT = context
 end
-
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
-
-VG_VELOCITY_SETS = {}
-VG_VELOCITY_CONNECTION = nil
-
-function VG_REGISTER_VELOCITY(key, parts)
-    VG_VELOCITY_SETS[key] = parts
-    if VG_VELOCITY_CONNECTION then return end
-
-    VG_VELOCITY_CONNECTION = RUNSERVICE.RenderStepped:Connect(function()
-        local character = LOCAL_PLAYER.Character
-        local root = character and character:FindFirstChild("HumanoidRootPart")
-        if not root then return end
-
-        local hasParts = false
-        for _, partSet in pairs(VG_VELOCITY_SETS) do
-            if next(partSet) then
-                hasParts = true
-                break
-            end
-        end
-        if not hasParts then return end
-
-        VG_OWNER_PARTS()
-        for _, partSet in pairs(VG_VELOCITY_SETS) do
-            for part in pairs(partSet) do
-                if part and part.Parent then
-                    local direction = part.Position - root.Position
-                    if direction.Magnitude > 0 then
-                        part.AssemblyLinearVelocity = direction.Unit * 5000
-                    end
-                else
-                    partSet[part] = nil
-                end
-            end
-        end
-    end)
-end
-
-function VG_UNREGISTER_VELOCITY(key)
-    VG_VELOCITY_SETS[key] = nil
-    if next(VG_VELOCITY_SETS) == nil and VG_VELOCITY_CONNECTION then
-        VG_VELOCITY_CONNECTION:Disconnect()
-        VG_VELOCITY_CONNECTION = nil
-    end
-end
-
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
-
-ADD_SEPARATOR("Protection against exploiters")
-
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
-
-VG_ANTIFLING_CONNECTION = nil
-
-function AntiFling(state)
-    if VG_ANTIFLING_CONNECTION then
-        VG_ANTIFLING_CONNECTION:Disconnect()
-        VG_ANTIFLING_CONNECTION = nil
-    end
-
-    local function SetCharacterCollision(character, canCollide)
-        for _, object in ipairs(character:GetDescendants()) do
-            if object:IsA("BasePart") then object.CanCollide = canCollide end
-        end
-    end
-
-    if not state then
-        for _, player in ipairs(PLAYERS:GetPlayers()) do
-            if player ~= LOCAL_PLAYER and player.Character then
-                SetCharacterCollision(player.Character, true)
-            end
-        end
-        return
-    end
-
-    VG_ANTIFLING_CONNECTION = RUNSERVICE.Stepped:Connect(function()
-        for _, player in ipairs(PLAYERS:GetPlayers()) do
-            if player ~= LOCAL_PLAYER and player.Character then
-                SetCharacterCollision(player.Character, false)
-            end
-        end
-    end)
-end
-
-AntiFlingOption, TOGGLE_AF = ADD_OPTION(109879831384176, "Anti fling", function(state)
-    AntiFling(state)
-    SET_SETTING("AntiFling", state)
-end)
-if GET_SETTING("AntiFling") then TOGGLE_AF(true) end
-
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
-
-VG_ANTIPARTFLING_CONNECTION = nil
-VG_ANTIPARTFLING_POST = nil
-VG_ANTIPARTFLING_PROCESSED = setmetatable({}, {__mode = "k"})
-
-function AntiPF(state)
-    if VG_ANTIPARTFLING_CONNECTION then
-        VG_ANTIPARTFLING_CONNECTION:Disconnect()
-        VG_ANTIPARTFLING_CONNECTION = nil
-    end
-
-    if VG_ANTIPARTFLING_POST then
-        VG_ANTIPARTFLING_POST:Disconnect()
-        VG_ANTIPARTFLING_POST = nil
-    end
-
-    if not state then
-        table.clear(VG_ANTIPARTFLING_PROCESSED)
-        return
-    end
-
-    local overlap = OverlapParams.new()
-    overlap.FilterType = Enum.RaycastFilterType.Blacklist
-
-    local function VG_APF_FILTER(root)
-        for _, part in ipairs(root:GetConnectedParts(true)) do
-            local model = part:FindFirstAncestorOfClass("Model")
-            if model and PLAYERS:GetPlayerFromCharacter(model) then
-                return true
-            end
-        end
-
-        local model = root:FindFirstAncestorOfClass("Model")
-        return model and PLAYERS:GetPlayerFromCharacter(model) ~= nil
-    end
-
-    local function VG_NEUTRALIZER(part)
-        local assemblyRoot = part.AssemblyRootPart
-
-        if not assemblyRoot or VG_ANTIPARTFLING_PROCESSED[assemblyRoot] then
-            return
-        end
-
-        if VG_APF_FILTER(assemblyRoot) then
-            return
-        end
-
-        VG_ANTIPARTFLING_PROCESSED[assemblyRoot] = true
-
-        local assembly = assemblyRoot:GetConnectedParts(true)
-
-        pcall(function()
-            VG_SETHIDDEN(assemblyRoot, "NetworkOwnershipRule", Enum.NetworkOwnership.Manual)
-        end)
-
-        for _, connected in ipairs(assembly) do
-            connected.CanCollide = false
-            connected.CanTouch = false
-            connected.CanQuery = false
-            connected.Massless = true
-
-            connected.AssemblyLinearVelocity = Vector3.zero
-            connected.AssemblyAngularVelocity = Vector3.zero
-            connected.Velocity = Vector3.zero
-            connected.RotVelocity = Vector3.zero
-
-            pcall(function()
-                VG_SETHIDDEN(connected, "NetworkIsSleeping", true)
-                VG_SETHIDDEN(connected, "NetworkOwnershipRule", Enum.NetworkOwnership.Manual)
-            end)
-
-            for _, object in ipairs(connected:GetDescendants()) do
-                if object:IsA("Constraint")
-                or object:IsA("BodyMover")
-                or object:IsA("VectorForce")
-                or object:IsA("Torque")
-                or object:IsA("AngularVelocity")
-                or object:IsA("LinearVelocity")
-                or object:IsA("AlignPosition")
-                or object:IsA("AlignOrientation") then
-                    object:Destroy()
-                end
-            end
-        end
-    end
-
-    VG_OWNER_PARTS()
-
-    VG_ANTIPARTFLING_CONNECTION = RUNSERVICE.PreSimulation:Connect(function()
-        local character = LOCAL_PLAYER.Character
-        local root = character and character:FindFirstChild("HumanoidRootPart")
-
-        if not root then
-            return
-        end
-
-        VG_OWNER_PARTS()
-
-        overlap.FilterDescendantsInstances = {character}
-
-        local nearby = WORKSPACE:GetPartBoundsInRadius(root.Position, 100, overlap)
-
-        for _, part in ipairs(nearby) do
-            if not part:IsA("BasePart") or part.Anchored then
-                continue
-            end
-
-            local model = part:FindFirstAncestorOfClass("Model")
-
-            if model and PLAYERS:GetPlayerFromCharacter(model) then
-                continue
-            end
-
-            local velocity = part.AssemblyLinearVelocity.Magnitude
-                + part.AssemblyAngularVelocity.Magnitude
-
-            if velocity < 5 then
-                continue
-            end
-
-            local success, owner = pcall(isnetworkowner, part)
-
-            if success and not owner then
-                VG_NEUTRALIZER(part)
-            end
-        end
-    end)
-
-    VG_ANTIPARTFLING_POST = RUNSERVICE.PostSimulation:Connect(function()
-        local character = LOCAL_PLAYER.Character
-        local root = character and character:FindFirstChild("HumanoidRootPart")
-
-        if root and root.AssemblyLinearVelocity.Magnitude > 75 then
-            root.AssemblyLinearVelocity = Vector3.zero
-            root.AssemblyAngularVelocity = Vector3.zero
-        end
-    end)
-end
-
-AntiPartFling, TOGGLE_APF = ADD_OPTION(140519548062693, "Anti part fling", function(state)
-    AntiPF(state)
-    SET_SETTING("AntiPartFling", state)
-end)
-if GET_SETTING("AntiPartFling") then TOGGLE_APF(true) end
-
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
-
-ADD_SEPARATOR("Natural disaster protections")
-
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
-
-VG_TP_RESPAWN = nil
-VG_TP_MOUSE = nil
-VG_TP_ENABLED = false
-
-function TT(state)
-    VG_TP_ENABLED = state
-    if VG_TP_RESPAWN then VG_TP_RESPAWN:Disconnect(); VG_TP_RESPAWN = nil end
-    if VG_TP_MOUSE then VG_TP_MOUSE:Disconnect(); VG_TP_MOUSE = nil end
-
-    local function DeleteTool()
-        local backpack = LOCAL_PLAYER:FindFirstChild("Backpack")
-        local character = LOCAL_PLAYER.Character
-        if backpack and backpack:FindFirstChild("VG_TpTool") then backpack.VG_TpTool:Destroy() end
-        if character and character:FindFirstChild("VG_TpTool") then character.VG_TpTool:Destroy() end
-    end
-
-    if not state then
-        DeleteTool()
-        return
-    end
-
-    local function CreateTool()
-        if not VG_TP_ENABLED then return end
-        DeleteTool()
-
-        local backpack = LOCAL_PLAYER:WaitForChild("Backpack")
-        if not VG_TP_ENABLED then return end
-
-        local tool = Instance.new("Tool")
-        tool.Name = "VG_TpTool"
-        tool.TextureId = "rbxassetid://91197596847718"
-        tool.RequiresHandle = false
-        tool.Parent = backpack
-
-        tool.Equipped:Connect(function(mouse)
-            if VG_TP_MOUSE then VG_TP_MOUSE:Disconnect(); VG_TP_MOUSE = nil end
-            VG_TP_MOUSE = mouse.Button1Down:Connect(function()
-                if not mouse.Target then return end
-                local character = LOCAL_PLAYER.Character
-                if character and character:FindFirstChild("HumanoidRootPart") then
-                    local position = mouse.Hit.Position
-                    task.wait(0.1)
-                    if character.Parent then character:MoveTo(position) end
-                end
-            end)
-        end)
-
-        tool.Unequipped:Connect(function()
-            if VG_TP_MOUSE then VG_TP_MOUSE:Disconnect(); VG_TP_MOUSE = nil end
-        end)
-    end
-
-    CreateTool()
-    VG_TP_RESPAWN = LOCAL_PLAYER.CharacterAdded:Connect(function()
-        task.defer(CreateTool)
-    end)
-end
-
-TpTool, TOGGLE_TP = ADD_OPTION(91459053655749, "Tp tool", function(state)
-    TT(state)
-    SET_SETTING("TpTool", state)
-end)
-if GET_SETTING("TpTool") then TOGGLE_TP(true) end
-
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
-
-VG_AFD_CONNECTION = nil
-VG_AFD_CHAR_ADDED = nil
-
-function AFD(state)
-    if VG_AFD_CONNECTION then VG_AFD_CONNECTION:Disconnect(); VG_AFD_CONNECTION = nil end
-    if VG_AFD_CHAR_ADDED then VG_AFD_CHAR_ADDED:Disconnect(); VG_AFD_CHAR_ADDED = nil end
-    if not state then return end
-
-    local function ConnectCharacter(character)
-        task.wait(0.5)
-        task.spawn(function()
-            local root = character:WaitForChild("HumanoidRootPart", 5)
-            if not root or not root.Parent then return end
-
-            if VG_AFD_CONNECTION then VG_AFD_CONNECTION:Disconnect() end
-            VG_AFD_CONNECTION = RUNSERVICE.Heartbeat:Connect(function()
-                if not root.Parent then
-                    if VG_AFD_CONNECTION then VG_AFD_CONNECTION:Disconnect(); VG_AFD_CONNECTION = nil end
-                    return
-                end
-
-                local velocity = root.AssemblyLinearVelocity
-                root.AssemblyLinearVelocity = Vector3.zero
-                RUNSERVICE.RenderStepped:Wait()
-                if root.Parent then root.AssemblyLinearVelocity = velocity end
-            end)
-        end)
-    end
-
-    if LOCAL_PLAYER.Character then ConnectCharacter(LOCAL_PLAYER.Character) end
-    VG_AFD_CHAR_ADDED = LOCAL_PLAYER.CharacterAdded:Connect(ConnectCharacter)
-end
-
-AntiFall, TOGGLE_AFD = ADD_OPTION(133758309580236, "Anti fall damage", function(state)
-    AFD(state)
-    SET_SETTING("AntiFallDamage", state)
-end)
-if GET_SETTING("AntiFallDamage") then TOGGLE_AFD(true) end
-
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
-
-VG_AFL_CONNECTION = nil
-VG_AFL_PLATFORM = nil
-
-function AntiFlood(state)
-    if VG_AFL_CONNECTION then VG_AFL_CONNECTION:Disconnect(); VG_AFL_CONNECTION = nil end
-    if VG_AFL_PLATFORM then VG_AFL_PLATFORM:Destroy(); VG_AFL_PLATFORM = nil end
-    if not state then return end
-
-    local platform = Instance.new("Part")
-    platform.Size = Vector3.new(2048, 4, 2048)
-    platform.Transparency = 1
-    platform.Anchored = true
-    platform.CanCollide = true
-    platform.Parent = WORKSPACE
-    VG_AFL_PLATFORM = platform
-
-    VG_AFL_CONNECTION = RUNSERVICE.RenderStepped:Connect(function()
-        local character = LOCAL_PLAYER.Character
-        local root = character and character:FindFirstChild("HumanoidRootPart")
-        if not root then return end
-
-        local structure = WORKSPACE:FindFirstChild("Structure")
-        local flood = structure and structure:FindFirstChild("FloodLevel")
-        local water = WORKSPACE:FindFirstChild("WaterLevel")
-        local surfaceY = water and (water.Position.Y - 2.5) or 0
-        if flood then surfaceY = math.max(surfaceY, flood.Position.Y - 2.5) end
-
-        platform.Position = Vector3.new(root.Position.X, surfaceY, root.Position.Z)
-    end)
-end
-
-AntiFloodOption, TOGGLE_AFL = ADD_OPTION(99613377341374, "Anti flood & void", function(state)
-    AntiFlood(state)
-    SET_SETTING("AntiFloodAndVoid", state)
-end)
-if GET_SETTING("AntiFloodAndVoid") then TOGGLE_AFL(true) end
-
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
-
-VG_AE_CONNECTIONS = {}
-VG_AE_ENABLED = false
-
-function AE(state)
-    VG_AE_ENABLED = state
-    for _, connection in ipairs(VG_AE_CONNECTIONS) do connection:Disconnect() end
-    table.clear(VG_AE_CONNECTIONS)
-    if not state then return end
-
-    task.spawn(function()
-        local island = WORKSPACE:WaitForChild("Island", 10)
-        if not island or not VG_AE_ENABLED then return end
-
-        local function WatchPart(part)
-            if not part:IsA("BasePart") then return end
-            local connection = part.Changed:Connect(function()
-                if VG_AE_ENABLED and part.Parent then
-                    part.AssemblyLinearVelocity = Vector3.zero
-                    part.AssemblyAngularVelocity = Vector3.zero
-                end
-            end)
-            table.insert(VG_AE_CONNECTIONS, connection)
-        end
-
-        for _, part in ipairs(island:GetChildren()) do WatchPart(part) end
-    end)
-end
-
-AntiEarthquake, TOGGLE_AE = ADD_OPTION(115887082595551, "Anti earthquake", function(state)
-    AE(state)
-    SET_SETTING("AntiEarthquake", state)
-end)
-if GET_SETTING("AntiEarthquake") then TOGGLE_AE(true) end
-
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
-
-local function VG_TRACKER(config)
-    local tracker = {Parts = {}, Added = nil, Removing = nil}
-
-    function tracker:Stop()
-        if self.Added then self.Added:Disconnect(); self.Added = nil end
-        if self.Removing then self.Removing:Disconnect(); self.Removing = nil end
-        VG_UNREGISTER_VELOCITY(config.Key)
-        table.clear(self.Parts)
-    end
-
-    function tracker:Start()
-        self:Stop()
-        local function AddPart(part)
-            if part:IsA("BasePart") and config.Match(part) and not part.Anchored then
-                if self.Parts[part] then return end
-                part.CustomPhysicalProperties = PhysicalProperties.new(0.0001, 0, 0, 0, 0)
-                part.CanCollide = false
-                self.Parts[part] = true
-            end
-        end
-        local function RemovePart(part)
-            self.Parts[part] = nil
-        end
-
-        for _, part in ipairs(WORKSPACE:GetDescendants()) do AddPart(part) end
-        self.Added = WORKSPACE.DescendantAdded:Connect(AddPart)
-        self.Removing = WORKSPACE.DescendantRemoving:Connect(RemovePart)
-        VG_REGISTER_VELOCITY(config.Key, self.Parts)
-    end
-
-    return tracker
-end
-
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
-
-VG_AV_TRACKER = VG_TRACKER({Key = "Volcano", Match = function(part)
-    return part.Name == "Lava"
-end})
-function AntiV(state)
-    if state then VG_AV_TRACKER:Start() else VG_AV_TRACKER:Stop() end
-end
-
-AntiVolcano, TOGGLE_AV = ADD_OPTION(123443727299935, "Anti volcano", function(state)
-    AntiV(state)
-    SET_SETTING("AntiVolcano", state)
-end)
-if GET_SETTING("AntiVolcano") then TOGGLE_AV(true) end
-
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
-
-VG_AA_TRACKER = VG_TRACKER({Key = "Avalanche", Match = function(part)
-    return part.Name == "AvalanchePart"
-end})
-
-function AntiA(state)
-    if state then VG_AA_TRACKER:Start() else VG_AA_TRACKER:Stop() end
-end
-
-AntiAvalanche, TOGGLE_AA = ADD_OPTION(133870589231513, "Anti avalanche", function(state)
-    AntiA(state)
-    SET_SETTING("AntiAvalanche", state)
-end)
-if GET_SETTING("AntiAvalanche") then TOGGLE_AA(true) end
-
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
-
-VG_AM_TRACKER = VG_TRACKER({Key = "Meteor", Match = function(part)
-    return part.Name == "MeteorTemplate"
-end})
-
-VG_AM_STRUCTURE_ADDED = nil
-VG_AM_STRUCTURE_CHILD_ADDED = nil
-VG_AM_STRUCTURE_REMOVING = nil
-VG_AM_STRUCTURE_CHILD_REMOVING = nil
-VG_AM_FOLDER = nil
-VG_AM_FOLDER_ADDED = nil
-VG_AM_FOLDER_REMOVING = nil
-VG_AM_ENABLED = false
-
-function DISABLE_AM()
-    for _, connection in pairs({VG_AM_STRUCTURE_ADDED, VG_AM_STRUCTURE_CHILD_ADDED, VG_AM_STRUCTURE_REMOVING, VG_AM_STRUCTURE_CHILD_REMOVING, VG_AM_FOLDER_ADDED, VG_AM_FOLDER_REMOVING}) do
-        if connection then connection:Disconnect() end
-    end
-    VG_AM_STRUCTURE_ADDED = nil
-    VG_AM_STRUCTURE_CHILD_ADDED = nil
-    VG_AM_STRUCTURE_REMOVING = nil
-    VG_AM_STRUCTURE_CHILD_REMOVING = nil
-    VG_AM_FOLDER_ADDED = nil
-    VG_AM_FOLDER_REMOVING = nil
-    VG_AM_FOLDER = nil
-end
-
-local function CONNECT_AM1()
-    local structure = WORKSPACE:FindFirstChild("Structure")
-    local folder = structure and structure:FindFirstChild("MeteorFolder")
-    if not folder or folder == VG_AM_FOLDER then return end
-
-    if VG_AM_FOLDER_ADDED then VG_AM_FOLDER_ADDED:Disconnect(); VG_AM_FOLDER_ADDED = nil end
-    if VG_AM_FOLDER_REMOVING then VG_AM_FOLDER_REMOVING:Disconnect(); VG_AM_FOLDER_REMOVING = nil end
-    VG_AM_FOLDER = folder
-
-    VG_AM_TRACKER:Stop()
-
-    local function AddPart(part)
-        if part:IsA("BasePart") and part.Name == "MeteorTemplate" and not part.Anchored then
-            if VG_AM_TRACKER.Parts[part] then return end
-            part.CustomPhysicalProperties = PhysicalProperties.new(0.0001, 0, 0, 0, 0)
-            part.CanCollide = false
-            VG_AM_TRACKER.Parts[part] = true
-        end
-    end
-    local function RemovePart(part) VG_AM_TRACKER.Parts[part] = nil end
-    for _, part in ipairs(folder:GetDescendants()) do AddPart(part) end
-    VG_AM_FOLDER_ADDED = folder.DescendantAdded:Connect(AddPart)
-    VG_AM_FOLDER_REMOVING = folder.DescendantRemoving:Connect(RemovePart)
-    VG_REGISTER_VELOCITY("Meteor", VG_AM_TRACKER.Parts)
-end
-
-function CONNECT_AM2(structure)
-    if VG_AM_STRUCTURE_CHILD_ADDED then VG_AM_STRUCTURE_CHILD_ADDED:Disconnect() end
-    if VG_AM_STRUCTURE_CHILD_REMOVING then VG_AM_STRUCTURE_CHILD_REMOVING:Disconnect() end
-    if VG_AM_STRUCTURE_REMOVING then VG_AM_STRUCTURE_REMOVING:Disconnect() end
-    VG_AM_STRUCTURE_CHILD_ADDED = structure.ChildAdded:Connect(function(child)
-        if child.Name == "MeteorFolder" then CONNECT_AM1() end
-    end)
-    VG_AM_STRUCTURE_CHILD_REMOVING = structure.ChildRemoved:Connect(function(child)
-        if child == VG_AM_FOLDER then
-            if VG_AM_FOLDER_ADDED then VG_AM_FOLDER_ADDED:Disconnect(); VG_AM_FOLDER_ADDED = nil end
-            if VG_AM_FOLDER_REMOVING then VG_AM_FOLDER_REMOVING:Disconnect(); VG_AM_FOLDER_REMOVING = nil end
-            VG_AM_TRACKER:Stop()
-            VG_AM_FOLDER = nil
-        end
-    end)
-    VG_AM_STRUCTURE_REMOVING = structure.AncestryChanged:Connect(function(_, parent)
-        if not parent and VG_AM_ENABLED then
-            VG_AM_TRACKER:Stop()
-            VG_AM_FOLDER = nil
-        end
-    end)
-    CONNECT_AM1()
-end
-
-function AntiM(state)
-    VG_AM_ENABLED = state
-    DISABLE_AM()
-    VG_AM_TRACKER:Stop()
-    if not state then return end
-
-    local structure = WORKSPACE:FindFirstChild("Structure")
-    if structure then CONNECT_AM2(structure) end
-    VG_AM_STRUCTURE_ADDED = WORKSPACE.ChildAdded:Connect(function(child)
-        if child.Name == "Structure" and VG_AM_ENABLED then CONNECT_AM2(child) end
-    end)
-end
-
-AntiMeteor, TOGGLE_AM = ADD_OPTION(100312783336875, "Anti meteor", function(state)
-    AntiM(state)
-    SET_SETTING("AntiMeteor", state)
-end)
-if GET_SETTING("AntiMeteor") then TOGGLE_AM(true) end
-
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
-
-VG_CURRENT_DESASTER = nil
-VG_FIRE_ENABLED = false
-VG_FIRE_ADDED = nil
-VG_FIRE_REMOVING = nil
-VG_FIRE_BOXES = {}
-
-function HasFire(part)
-    for _, child in ipairs(part:GetDescendants()) do
-        if child:IsA("ParticleEmitter") and child.Name == "Fire" and VG_CURRENT_DESASTER == "Fire" then return true end
-    end
-    return false
-end
-
-function RemoveFireBox(part)
-    local box = VG_FIRE_BOXES[part]
-    if box then box:Destroy(); VG_FIRE_BOXES[part] = nil end
-end
-
-function AddFireBox(part)
-    if not VG_FIRE_ENABLED or not part:IsA("BasePart") or VG_FIRE_BOXES[part] or not HasFire(part) then return end
-
-    local box = Instance.new("Part")
-    box.Size = part.Size + Vector3.new(5, 5, 5)
-    box.CFrame = part.CFrame
-    box.Color = Color3.fromRGB(0, 255, 0)
-    box.Material = Enum.Material.ForceField
-    box.Transparency = 0.6
-    box.Anchored = false
-    box.Massless = true
-    box.CanCollide = true
-    box.CanTouch = false
-    box.Parent = part
-
-    local weld = Instance.new("WeldConstraint")
-    weld.Part0 = part
-    weld.Part1 = box
-    weld.Parent = box
-    VG_FIRE_BOXES[part] = box
-end
-
-function AntiFire(state)
-    VG_FIRE_ENABLED = state
-    if VG_FIRE_ADDED then VG_FIRE_ADDED:Disconnect(); VG_FIRE_ADDED = nil end
-    if VG_FIRE_REMOVING then VG_FIRE_REMOVING:Disconnect(); VG_FIRE_REMOVING = nil end
-    for part in pairs(VG_FIRE_BOXES) do RemoveFireBox(part) end
-    if not state then return end
-
-    for _, instance in ipairs(WORKSPACE:GetDescendants()) do
-        if instance:IsA("BasePart") then AddFireBox(instance) end
-    end
-
-    VG_FIRE_ADDED = WORKSPACE.DescendantAdded:Connect(function(instance)
-        if instance:IsA("BasePart") then
-            AddFireBox(instance)
-        elseif instance:IsA("ParticleEmitter") and instance.Name == "Fire" then
-            local part = instance:FindFirstAncestorWhichIsA("BasePart")
-            if part then AddFireBox(part) end
-        end
-    end)
-
-    VG_FIRE_REMOVING = WORKSPACE.DescendantRemoving:Connect(function(instance)
-        if instance:IsA("BasePart") then
-            RemoveFireBox(instance)
-        elseif instance:IsA("ParticleEmitter") and instance.Name == "Fire" then
-            local part = instance:FindFirstAncestorWhichIsA("BasePart")
-            if part then
-                task.defer(function()
-                    if VG_FIRE_ENABLED and (not part:IsDescendantOf(WORKSPACE) or not HasFire(part)) then
-                        RemoveFireBox(part)
-                    end
-                end)
-            end
-        end
-    end)
-end
-
-AntiFireOption, TOGGLE_FIRE = ADD_OPTION(123591308547898, "Anti fire", function(state)
-    AntiFire(state)
-    SET_SETTING("AntiFire", state)
-end)
-if GET_SETTING("AntiFire") then TOGGLE_FIRE(true) end
-
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
-
-VG_PD_ENABLED = false
-VG_PD_CHILD_ADDED = nil
-VG_PD_VALUE_CHANGED = nil
-VG_PD_CHAR_ADDED = nil
-
-function DISABLE_PD()
-    if VG_PD_CHILD_ADDED then VG_PD_CHILD_ADDED:Disconnect(); VG_PD_CHILD_ADDED = nil end
-    if VG_PD_VALUE_CHANGED then VG_PD_VALUE_CHANGED:Disconnect(); VG_PD_VALUE_CHANGED = nil end
-end
-
-function PD(state)
-    VG_PD_ENABLED = state
-end
-
-function PD_MONITOR(character)
-    DISABLE_PD()
-
-    local currentTag
-
-    local function CheckTag(child)
-        if child.Name ~= "SurvivalTag" then return end
-        if currentTag == child then return end
-
-        if VG_PD_VALUE_CHANGED then
-            VG_PD_VALUE_CHANGED:Disconnect()
-            VG_PD_VALUE_CHANGED = nil
-        end
-
-        currentTag = child
-
-        local function Update()
-            if not child.Parent then return end
-
-            VG_CURRENT_DESASTER = child.Value
-
-            if VG_PD_ENABLED then
-                Notify("Next Disaster", tostring(child.Value), 20)
-            end
-        end
-
-        Update()
-
-        VG_PD_VALUE_CHANGED = child.Changed:Connect(Update)
-    end
-
-    VG_PD_CHILD_ADDED = character.ChildAdded:Connect(CheckTag)
-
-    for _, child in ipairs(character:GetChildren()) do
-        CheckTag(child)
-    end
-end
-
-if LOCAL_PLAYER.Character then
-    PD_MONITOR(LOCAL_PLAYER.Character)
-end
-
-VG_PD_CHAR_ADDED = LOCAL_PLAYER.CharacterAdded:Connect(PD_MONITOR)
-
-PredictingDisasters, TOGGLE_PD = ADD_OPTION(107893299352180, "Predicting disasters", function(state)
-    PD(state)
-    SET_SETTING("PredictingDisasters", state)
-end)
-if GET_SETTING("PredictingDisasters") then TOGGLE_PD(true) end
-
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
-
-UIS.InputBegan:Connect(function(input, gameProcessed)
-    if input.KeyCode == Enum.KeyCode.V then
-    if GUISERVICE.MenuIsOpen then return end
-        OPEN_VG()
-    end
-end)
-
-if UIS.KeyboardEnabled then
-    Notify("PC or keyboard detected", "You can press the V key to open or close the menu!", 10)
-end
-
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
-
-(function(...)
-    local a = string
-    local b = tonumber
-
-    local c = "446576656C6F7065642062792054696E6E2028405468654E696D61746F725F48442920E280A2203230323620E280A2204F70656E20536F75726365"
-
-    local d = {}
-
-    for i = 1, #c, 2 do
-        d[#d + 1] = a.char(b(c:sub(i, i + 1), 16))
-    end
-
-    ADD_SEPARATOR(table.concat(d))
-end)(...)
-
--- =÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷=÷= --
