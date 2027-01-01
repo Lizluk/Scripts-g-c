@@ -15,8 +15,8 @@ local CONFIG_FILE = CONFIG_DIR .. "/" .. tostring(game.PlaceId) .. "_smart_v25.j
 local dataStore = {
 	lastPresetName = nil,
 	confirmMode = "respawn", -- "respawn" | "wait_next"
-	delaySec = 0.25,
-	continueDelay = 0.45,
+	stepDelay = 0.12,
+	preContinue = 0.08,
 	menuPos = nil,
 	switchPos = nil,
 	continuePos = nil,
@@ -47,10 +47,20 @@ local function saveData()
 	pcall(function()
 		if not isfolder(CONFIG_DIR) then makefolder(CONFIG_DIR) end
 		writefile(CONFIG_FILE, HttpService:JSONEncode(dataStore))
+		writefile(CONFIG_DIR .. "/global_pos.json", HttpService:JSONEncode({ menuPos = dataStore.menuPos, switchPos = dataStore.switchPos }))
 	end)
 end
 
 loadData()
+
+local GLOBAL_FILE = CONFIG_DIR .. "/global_pos.json"
+pcall(function()
+	if isfile(GLOBAL_FILE) then
+		local g = HttpService:JSONDecode(readfile(GLOBAL_FILE))
+		dataStore.menuPos = dataStore.menuPos or g.menuPos
+		dataStore.switchPos = dataStore.switchPos or g.switchPos
+	end
+end)
 
 local function clickAt(x, y)
 	VirtualInputManager:SendMouseMoveEvent(x, y, game)
@@ -60,14 +70,20 @@ local function clickAt(x, y)
 end
 
 local function findButton(obj)
-	local cur = obj
-	for _ = 1, 4 do
-		if not cur or cur == game then break end
-		if cur:IsA("GuiButton") then return cur end
-		cur = cur.Parent
-	end
+	if obj:IsA("GuiButton") then return obj end
+	local best, bestArea = nil, 0
 	for _, d in ipairs(obj:GetDescendants()) do
-		if d:IsA("GuiButton") and d.Visible then return d end
+		if d:IsA("GuiButton") and d.Visible then
+			local area = d.AbsoluteSize.X * d.AbsoluteSize.Y
+			if area > bestArea then best, bestArea = d, area end
+		end
+	end
+	if best then return best end
+	local cur = obj.Parent
+	for _ = 1, 3 do
+		if not cur or cur == game then break end
+		if cur:IsA("GuiButton") and cur.AbsoluteSize.Y <= 300 then return cur end
+		cur = cur.Parent
 	end
 	return nil
 end
@@ -80,12 +96,12 @@ local function pressGui(obj)
 	local ok = pcall(function()
 		btn.Selectable = true
 		GuiService[prop] = btn
-		task.wait(0.05)
+		task.wait()
 		assert(GuiService[prop] == btn)
 		VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Return, false, game)
-		task.wait(0.03)
+		task.wait()
 		VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Return, false, game)
-		task.wait(0.05)
+		task.wait()
 	end)
 	pcall(function() GuiService[prop] = nil end)
 	return ok
@@ -208,7 +224,7 @@ local function extractCardInfo(container)
 			if not clickable and d:IsA("GuiButton") then
 				clickable = d
 			end
-			if (d:IsA("ImageLabel") or d:IsA("ImageButton")) and d.Image ~= "" and img == "" then
+			if (d:IsA("ImageLabel") or d:IsA("ImageButton")) and d.Image ~= "" and (img == "" or (not string.find(img, "rbxthumb", 1, true) and string.find(d.Image, "rbxthumb", 1, true))) then
 				img = d.Image
 			elseif d:IsA("TextLabel") and d.Text ~= "" and nameText == "" then
 				nameText = d.Text
@@ -247,7 +263,7 @@ local function getOutfitCards()
 						if not cur or cur == host then break end
 						if cur:IsA("GuiObject") then
 							local s = cur.AbsoluteSize
-							if s.X >= 40 and s.Y >= 50 then
+							if s.X >= 40 and s.Y >= 50 and s.X <= 260 and s.Y <= 300 then
 								local hasImg = false
 								for _, d in ipairs(cur:GetDescendants()) do
 									if (d:IsA("ImageLabel") or d:IsA("ImageButton")) and d.Image ~= "" then
@@ -319,7 +335,7 @@ local function resolveClickableFromLabel(lbl)
 	return bestFrame or lbl
 end
 
-local function scanButtonByText(keywords, exactFirst, excludeGui)
+local function scanButtonByText(keywords, exactFirst, excludeGui, strict)
 	local exactHit = nil
 	local containsHit = nil
 
@@ -355,6 +371,7 @@ local function scanButtonByText(keywords, exactFirst, excludeGui)
 		if exactHit then return exactHit end
 	end
 
+	if strict then return nil end
 	return containsHit
 end
 
@@ -367,44 +384,29 @@ local function isConfirmModalVisible(excludeGui)
 	}, false, excludeGui) ~= nil
 end
 
-local function findOutfitCard(preset)
+local function findOutfitCard(preset, allowNameOnly)
 	local cards = getOutfitCards()
-	if #cards == 0 then return nil end
+	local want = normalizeText(preset.outfitName)
+	local hasImage = preset.imageId ~= nil and preset.imageId ~= ""
+	local best, bestDiff = nil, math.huge
+	local named = {}
 
-	if preset.imageId and preset.imageId ~= "" then
-		for _, c in ipairs(cards) do
-			if c.imageId == preset.imageId then
-				return c.clickable
-			end
+	for _, c in ipairs(cards) do
+		if want ~= "" and normalizeText(c.outfitName) == want then
+			table.insert(named, c)
+		end
+		if hasImage and c.imageId == preset.imageId then
+			local diff = math.abs(c.index - (preset.indexHint or 1))
+			if normalizeText(c.outfitName) ~= want then diff += 1000 end
+			if diff < bestDiff then best, bestDiff = c, diff end
 		end
 	end
 
-	if preset.outfitName and preset.outfitName ~= "" then
-		local want = normalizeText(preset.outfitName)
-		local sameName = {}
-		for _, c in ipairs(cards) do
-			if normalizeText(c.outfitName) == want then
-				table.insert(sameName, c)
-			end
-		end
-		if #sameName > 0 then
-			if preset.indexHint then
-				local best = sameName[1]
-				local bestDiff = math.abs(best.index - preset.indexHint)
-				for _, c in ipairs(sameName) do
-					local diff = math.abs(c.index - preset.indexHint)
-					if diff < bestDiff then
-						best = c
-						bestDiff = diff
-					end
-				end
-				return best.clickable
-			end
-			return sameName[1].clickable
-		end
-	end
+	if not best and allowNameOnly and #named == 1 then best = named[1] end
+	if not best then return nil end
 
-	return nil
+	warn(string.format("[SmartAvatar] chọn #%d/%d '%s' | %s", best.index, #cards, best.outfitName, best.imageId))
+	return best.clickable
 end
 
 -- GUI
@@ -668,7 +670,7 @@ DelayBox.Size = UDim2.new(0.21, 0, 0, 28)
 DelayBox.Position = UDim2.new(0.56, 0, 0, 260)
 DelayBox.BackgroundColor3 = Color3.fromRGB(28, 30, 38)
 DelayBox.BorderSizePixel = 0
-DelayBox.Text = tostring(dataStore.delaySec)
+DelayBox.Text = tostring(dataStore.stepDelay)
 DelayBox.TextColor3 = Color3.fromRGB(240, 242, 250)
 DelayBox.Font = Enum.Font.Gotham
 DelayBox.TextSize = 11
@@ -681,7 +683,7 @@ ContDelayBox.Size = UDim2.new(0.21, 0, 0, 28)
 ContDelayBox.Position = UDim2.new(0.79, 0, 0, 260)
 ContDelayBox.BackgroundColor3 = Color3.fromRGB(28, 30, 38)
 ContDelayBox.BorderSizePixel = 0
-ContDelayBox.Text = tostring(dataStore.continueDelay)
+ContDelayBox.Text = tostring(dataStore.preContinue)
 ContDelayBox.TextColor3 = Color3.fromRGB(240, 242, 250)
 ContDelayBox.Font = Enum.Font.Gotham
 ContDelayBox.TextSize = 11
@@ -715,9 +717,17 @@ LearnOutfitBtn.MouseButton1Click:Connect(function()
 	conn = UserInputService.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 then
 			local loc = UserInputService:GetMouseLocation()
-			local container = findCardContainerAt(loc.X, loc.Y)
 			local cards = getOutfitCards()
-			local matchedIdx = nil
+			local inset = GuiService:GetGuiInset()
+			local px, py = loc.X - inset.X, loc.Y - inset.Y
+			local container, matchedIdx = nil, nil
+			for i, c in ipairs(cards) do
+				local p, sz = c.container.AbsolutePosition, c.container.AbsoluteSize
+				if px >= p.X and px <= p.X + sz.X and py >= p.Y and py <= p.Y + sz.Y then
+					container, matchedIdx = c.container, i
+					break
+				end
+			end
 
 			LearnOutfitBtn.BackgroundColor3 = Color3.fromRGB(60, 100, 180)
 			pickingMode = nil
@@ -725,13 +735,6 @@ LearnOutfitBtn.MouseButton1Click:Connect(function()
 
 			if container then
 				local info = extractCardInfo(container)
-				for i, c in ipairs(cards) do
-					if c.container == container or (info.imageId ~= "" and c.imageId == info.imageId) then
-						matchedIdx = i
-						break
-					end
-				end
-
 				draftOutfit.outfitName = info.outfitName
 				draftOutfit.imageId = info.imageId
 				draftOutfit.indexHint = matchedIdx
@@ -773,22 +776,75 @@ local function runPreset(name)
 
 	running = true
 	dataStore.lastPresetName = name
-	dataStore.delaySec = tonumber(DelayBox.Text) or dataStore.delaySec or 0.25
-	dataStore.continueDelay = tonumber(ContDelayBox.Text) or dataStore.continueDelay or 0.45
+	dataStore.stepDelay = tonumber(DelayBox.Text) or dataStore.stepDelay or 0.12
+	dataStore.preContinue = tonumber(ContDelayBox.Text) or dataStore.preContinue or 0.08
 	saveData()
-	local d = dataStore.delaySec
-	local contWait = dataStore.continueDelay
+	local d = dataStore.stepDelay
+	local contWait = dataStore.preContinue
 
 	task.spawn(function()
-		-- 1. Trình đơn & Đổi avatar
-		if dataStore.menuPos then
-			setStatus("[" .. name .. "] Mở trình đơn...", Color3.fromRGB(235, 198, 95))
-			clickAt(dataStore.menuPos.x, dataStore.menuPos.y)
-			task.wait(d)
+		-- 1. Trình đơn & Đổi avatar (bỏ qua nếu bảng đã mở)
+		local function panelOpen()
+			local wf = getWindowFrame()
+			return wf ~= nil and isGuiVisible(wf)
 		end
-		if dataStore.switchPos then
+
+		if not panelOpen() then
 			setStatus("[" .. name .. "] Mở Đổi avatar...", Color3.fromRGB(235, 198, 95))
-			clickAt(dataStore.switchPos.x, dataStore.switchPos.y)
+			local function findEntry()
+				return scanButtonByText({ "đổi avatar", "switch avatar", "avatar switcher" }, true, ScreenGui, true)
+			end
+			local function waitPanel(timeout)
+				local stop = os.clock() + timeout
+				repeat
+					if panelOpen() then return true end
+					task.wait(0.03)
+				until os.clock() >= stop
+				return false
+			end
+			local menu = dataStore.menuPos or { x = 94, y = 34 } -- nút ☰ mặc định
+
+			-- Nhanh: đã nhớ vị trí thì bấm thẳng, không dò chữ
+			local opened = false
+			if dataStore.switchPos then
+				clickAt(menu.x, menu.y)
+				task.wait(0.15)
+				clickAt(dataStore.switchPos.x, dataStore.switchPos.y)
+				opened = waitPanel(0.7)
+			end
+
+			-- Chậm (lần đầu hoặc bấm hụt): dò chữ rồi nhớ lại vị trí
+			if not opened then
+				local entry = findEntry()
+				if not entry then
+					clickAt(menu.x, menu.y)
+					local stop = os.clock() + 1.5
+					repeat
+						task.wait(0.1)
+						entry = findEntry()
+					until entry or os.clock() >= stop
+				end
+				if entry then
+					task.wait(0.1) -- đợi menu trượt xong
+					local p, sz, inset = entry.AbsolutePosition, entry.AbsoluteSize, GuiService:GetGuiInset()
+					local pos = { x = p.X + sz.X * 0.5 + inset.X, y = p.Y + sz.Y * 0.5 + inset.Y }
+					clickAt(pos.x, pos.y)
+					if waitPanel(1) then
+						dataStore.switchPos = pos
+						saveData()
+					end
+				end
+			end
+
+			local stop = os.clock() + 3
+			while not panelOpen() and os.clock() < stop do
+				task.wait(0.05)
+			end
+			if not panelOpen() then
+				setStatus("Bảng Đổi avatar chưa mở (mở tay hoặc gán 2 nút ở Tab 1)", Color3.fromRGB(235, 100, 100))
+				running = false
+				return
+			end
 		end
 
 		-- 2. Dò & click Outfit
@@ -796,15 +852,21 @@ local function runPreset(name)
 		local outfitBtn = nil
 		local deadline = os.clock() + 3.5
 		while os.clock() < deadline do
-			outfitBtn = findOutfitCard(p)
+			-- 1.5s đầu đợi đúng ảnh, sau đó mới chấp nhận chỉ trùng tên
+			outfitBtn = findOutfitCard(p, os.clock() > deadline - 2)
 			if outfitBtn then break end
-			task.wait(0.1)
+			task.wait(0.03)
 		end
 
 		if outfitBtn then
 			clickGui(outfitBtn)
-			task.wait(d)
-			if not scanButtonByText({ "tiếp tục", "continue" }, true, ScreenGui) then
+			local stop = os.clock() + 0.6
+			local ready
+			repeat
+				task.wait(0.03)
+				ready = scanButtonByText({ "tiếp tục", "continue" }, true, ScreenGui, true)
+			until ready or os.clock() >= stop
+			if not ready then
 				clickGui(outfitBtn, true) -- Enter không ăn thì mới dùng chuột
 				task.wait(d)
 			end
@@ -822,7 +884,7 @@ local function runPreset(name)
 			local stop = os.clock() + timeout
 			repeat
 				if isConfirmModalVisible(ScreenGui) == visible then return true end
-				task.wait(0.08)
+				task.wait(0.03)
 			until os.clock() >= stop
 			return false
 		end
@@ -832,12 +894,12 @@ local function runPreset(name)
 
 		for attempt = 1, 3 do
 			if modalAppeared then break end
-			local contTarget = scanButtonByText({ "tiếp tục", "continue" }, true, ScreenGui)
+			local contTarget = scanButtonByText({ "tiếp tục", "continue" }, true, ScreenGui, true)
 			if contTarget and clickGui(contTarget, attempt == 3) then
 				clickedContinue = true
 				modalAppeared = waitModal(true, 1.2)
 			else
-				task.wait(0.3)
+				task.wait(0.1)
 			end
 		end
 
@@ -863,7 +925,7 @@ local function runPreset(name)
 		-- 4. Hồi sinh / Chờ hồi sinh
 		local wantWaitNext = (dataStore.confirmMode == "wait_next")
 		setStatus(wantWaitNext and ("[" .. name .. "] Đang chọn Chờ hồi sinh...") or ("[" .. name .. "] Đang bấm Hồi sinh..."), Color3.fromRGB(235, 198, 95))
-		task.wait(0.35) -- đợi hộp thoại chạy xong hiệu ứng
+		task.wait(0.15) -- đợi hộp thoại chạy xong hiệu ứng
 
 		local clickedConfirm = false
 		for attempt = 1, 3 do
@@ -871,12 +933,12 @@ local function runPreset(name)
 			if wantWaitNext then
 				confirmTarget = scanButtonByText({ "chờ đến lần hồi sinh tiếp theo", "wait for next respawn" }, false, ScreenGui)
 			else
-				confirmTarget = scanButtonByText({ "hồi sinh", "respawn" }, true, ScreenGui)
+				confirmTarget = scanButtonByText({ "hồi sinh", "respawn" }, true, ScreenGui, true)
 			end
 			if confirmTarget and clickGui(confirmTarget, attempt == 3) then
 				clickedConfirm = waitModal(false, 1.2)
 			else
-				task.wait(0.3)
+				task.wait(0.1)
 			end
 			if clickedConfirm then break end
 		end
