@@ -1,0 +1,1546 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+
+local player = Players.LocalPlayer
+local mouse = player:GetMouse()
+local camera = workspace.CurrentCamera
+
+-- Cấu hình chung
+local SMOOTHNESS = 0.16
+local TILT_ANGLE = 25
+local MIN_SCAN_DIST = 10
+local MAX_SCAN_DIST = 25
+local FLOOR_OFFSET_Y = 3.2
+local MULTI_TAP_WINDOW = 0.42
+local RUN_SPEED_THRESHOLD = 18
+local DEFAULT_IDLE_DURATION = 6
+
+-- Tên các file lưu dữ liệu tự động trên máy
+local PRESET_FILE = "ProSurfFlightPresets.json"
+local EMOTE_FILE = "ProSurfEmoteList.json"
+local CONFIG_FILE = "ProSurfActiveConfig.json"
+local ANIM_PACKS_FILE = "ProSurfSavedAnimPacks.json"
+local ACTIVE_ANIM_PACK_FILE = "ProSurfActiveAnimPack.json"
+local DUO_PAIRS_FILE = "ProSurfDuoPairs.json"
+
+-- Cấu hình toàn bộ phím có thể tùy chỉnh
+local DEFAULT_KEYBINDS = {
+	toggleFly = "G",
+	toggleHover = "H",
+	cycleStand = "X",
+	standPoseFromFlight = "Z",
+	upOrStyle = "Space",
+	down = "LeftControl",
+	forward = "W",
+	backward = "S",
+	left = "A",
+	right = "D",
+	cycleEmote = "C",
+	stopEmotes = "F1",
+	pauseEmote = "F3",
+	cycleAnimPack = "V",
+	stopAnimPack = "F2",
+	toggleGui = "F5",
+}
+
+local keybinds = {
+	toggleFly = DEFAULT_KEYBINDS.toggleFly,
+	toggleHover = DEFAULT_KEYBINDS.toggleHover,
+	cycleStand = DEFAULT_KEYBINDS.cycleStand,
+	standPoseFromFlight = DEFAULT_KEYBINDS.standPoseFromFlight,
+	upOrStyle = DEFAULT_KEYBINDS.upOrStyle,
+	down = DEFAULT_KEYBINDS.down,
+	forward = DEFAULT_KEYBINDS.forward,
+	backward = DEFAULT_KEYBINDS.backward,
+	left = DEFAULT_KEYBINDS.left,
+	right = DEFAULT_KEYBINDS.right,
+	cycleEmote = DEFAULT_KEYBINDS.cycleEmote,
+	stopEmotes = DEFAULT_KEYBINDS.stopEmotes,
+	pauseEmote = DEFAULT_KEYBINDS.pauseEmote,
+	cycleAnimPack = DEFAULT_KEYBINDS.cycleAnimPack,
+	stopAnimPack = DEFAULT_KEYBINDS.stopAnimPack,
+	toggleGui = DEFAULT_KEYBINDS.toggleGui,
+}
+
+-- Biến chờ gán phím
+local listeningAction = nil
+local listeningItemTarget = nil
+
+local function cloneKeybinds(src)
+	local out = {}
+	for k, defaultVal in pairs(DEFAULT_KEYBINDS) do
+		local val = src and src[k]
+		if type(val) == "string" and Enum.KeyCode[val] then
+			out[k] = val
+		else
+			out[k] = defaultVal
+		end
+	end
+	return out
+end
+
+local function isBindPressed(actionName)
+	local codeName = keybinds[actionName]
+	local kc = codeName and Enum.KeyCode[codeName]
+	if not kc then return false end
+	return UserInputService:IsKeyDown(kc)
+end
+
+-- Dữ liệu 3 kiểu bay hiện tại
+local flightStyles = {
+	{ name = "Kiểu 1", animId = "", speed = 65 },
+	{ name = "Kiểu 2", animId = "", speed = 95 },
+	{ name = "Kiểu 3", animId = "", speed = 130 },
+}
+
+-- Dữ liệu 2 kiểu đứng
+local standStyles = {
+	{ name = "Đứng 1", animId = "", speed = 75 },
+	{ name = "Đứng 2", animId = "", speed = 75 },
+}
+
+-- Dữ liệu Anim Changer hiện tại
+local currentAnimPack = {
+	idle1 = "",
+	idle2 = "",
+	idle1Duration = DEFAULT_IDLE_DURATION,
+	idle2Duration = DEFAULT_IDLE_DURATION,
+	extraIdles = {},
+	extraIdleDurations = {},
+	walk = "",
+	run = "",
+	jump = "",
+	fall = "",
+	climb = "",
+}
+local currentPackName = "Pack hiện tại"
+local savedAnimPacks = {}
+local animChangerActive = false
+local animHeartbeatConn = nil
+local activePackCycleIndex = 0
+local originalAnimateIds = {}
+
+-- Biến thay thế Anim Pack có chừa đường cho hoạt động khác
+local forcedAnimTrack = nil
+local forcedAnimId = ""
+local forcedAnimState = ""
+local forcedAnimSlotIndex = 0
+local currentIdlePickIndex = 1
+local idleElapsedTimer = 0
+local lastForcedCharacter = nil
+local activeIdleSlotLabel = "Idle -"
+
+-- Trạng thái ID Finder (Quét ID)
+local scannerEnabled = false
+local scannedIds = {}
+local seenScannedIds = {}
+local scanCounter = 0
+local scannerConn = nil
+local lastScanTick = 0
+
+-- Danh sách emote không giới hạn cho phím C
+local emoteList = {}
+local activeEmoteIndex = 0
+local currentEmoteTrack = nil
+local currentEmoteId = ""
+local isEmotePaused = false
+
+-- Trạng thái Tab Sync & Nhảy Đôi
+local clickSyncEnabled = false
+local syncTargetPlayer = nil
+local syncMode = "copy"
+local syncHeartbeatConn = nil
+local syncEmoteTrack = nil
+local syncEmoteId = ""
+local duoFollowPosition = true
+local faceEachOther = true
+local faceToggleBtn = nil
+local duoMyRole = "auto"
+local duoConfig = {
+	name = "WYW Cặp Đôi",
+	leftId = "",
+	rightId = "",
+	offsetX = 2.6,
+	offsetY = 0.0,
+	offsetZ = 0.0,
+	yawDeg = 0,
+	pitchDeg = 0,
+}
+local savedDuoPairs = {}
+local thumbCache = {}
+
+-- Danh sách các bộ bay đã lưu
+local savedPresets = {}
+local activeStyleIndex = 1
+local isStandMode = false
+local activeStandIndex = 1
+local useAirFloor = true
+
+local currentAnimTrack = nil
+local currentAnimId = ""
+
+-- Biến trạng thái bay
+local isFlying = false
+local isHovering = false
+local bodyGyro = nil
+local bodyVelocity = nil
+local flightConnection = nil
+local animKeepConnection = nil
+local invisibleFloor = nil
+
+-- Biến đếm bấm phím chuyển kiểu 1 / 2 / 3 lần
+local styleTapCount = 0
+local styleTapTimer = nil
+
+-- Forward declarations
+local syncPackToAnimInputs
+local syncAnimInputsToPack
+local updatePackCycleLabel
+local rebuildSavedAnimsUI
+local rebuildEmoteListUI
+local rebuildSavedDuoUI
+local rebuildPlayerListUI
+local updateSyncStatusUI
+local syncDuoInputsToConfig
+local updateAnimBadge
+local packNameBox
+
+local function normalizeAnimId(rawText)
+	local cleaned = tostring(rawText or ""):gsub("%s+", "")
+	if cleaned == "" then return "" end
+	if string.find(cleaned, "^rbxassetid://") then
+		return cleaned
+	end
+	local digits = cleaned:match("%d+")
+	if digits then
+		return "rbxassetid://" .. digits
+	end
+	return cleaned
+end
+
+local function normalizeDuration(rawVal, fallback)
+	local num = tonumber(rawVal)
+	if not num or num <= 0 then
+		return fallback or DEFAULT_IDLE_DURATION
+	end
+	return math.clamp(num, 0.2, 120)
+end
+
+local function normalizeKeyCodeName(rawKey)
+	if type(rawKey) == "string" and rawKey ~= "" and Enum.KeyCode[rawKey] then
+		return rawKey
+	end
+	return nil
+end
+
+local function extractNumericId(rawText)
+	return tostring(rawText or ""):match("%d+")
+end
+
+local function copyToClipboardSafe(text)
+	local str = tostring(text or "")
+	if str == "" then return false end
+	local fn = (typeof(setclipboard) == "function" and setclipboard)
+		or (typeof(toclipboard) == "function" and toclipboard)
+		or (typeof(set_clipboard) == "function" and set_clipboard)
+	if fn then
+		local ok = pcall(fn, str)
+		if ok then return true end
+	end
+	return false
+end
+
+local function deepCopyStyles(src)
+	if type(src) ~= "table" then
+		return {
+			{ name = "Kiểu 1", animId = "", speed = 65 },
+			{ name = "Kiểu 2", animId = "", speed = 95 },
+			{ name = "Kiểu 3", animId = "", speed = 130 },
+		}
+	end
+	local copy = {}
+	for i = 1, 3 do
+		local item = src[i] or {}
+		copy[i] = {
+			name = item.name or ("Kiểu " .. i),
+			animId = item.animId or "",
+			speed = tonumber(item.speed) or 65,
+		}
+	end
+	return copy
+end
+
+local function deepCopyStandStyles(src)
+	if type(src) ~= "table" then
+		return {
+			{ name = "Đứng 1", animId = "", speed = 75 },
+			{ name = "Đứng 2", animId = "", speed = 75 },
+		}
+	end
+	local copy = {}
+	for i = 1, 2 do
+		local item = src[i] or {}
+		copy[i] = {
+			name = item.name or ("Đứng " .. i),
+			animId = item.animId or "",
+			speed = tonumber(item.speed) or 75,
+		}
+	end
+	return copy
+end
+
+local function deepCopyEmotes(src)
+	if type(src) ~= "table" then return {} end
+	local copy = {}
+	for i, item in ipairs(src) do
+		if type(item) == "table" then
+			local id = normalizeAnimId(item.animId)
+			if id ~= "" then
+				table.insert(copy, {
+					name = tostring(item.name or ("Emote " .. i)),
+					animId = id,
+					hotkey = normalizeKeyCodeName(item.hotkey),
+				})
+			end
+		elseif type(item) == "string" then
+			local id = normalizeAnimId(item)
+			if id ~= "" then
+				table.insert(copy, {
+					name = "Emote " .. i,
+					animId = id,
+					hotkey = nil,
+				})
+			end
+		end
+	end
+	return copy
+end
+
+local function normalizeAnimPack(src)
+	src = (type(src) == "table") and src or {}
+	local extras = {}
+	local extraDurs = {}
+	local rawExtras = type(src.extraIdles) == "table" and src.extraIdles or {}
+	local rawDurs = type(src.extraIdleDurations) == "table" and src.extraIdleDurations or {}
+
+	for i, rawId in ipairs(rawExtras) do
+		local norm = normalizeAnimId(rawId)
+		if norm ~= "" then
+			table.insert(extras, norm)
+			table.insert(extraDurs, normalizeDuration(rawDurs[i], DEFAULT_IDLE_DURATION))
+		end
+	end
+
+	return {
+		idle1 = normalizeAnimId(src.idle1),
+		idle2 = normalizeAnimId(src.idle2),
+		idle1Duration = normalizeDuration(src.idle1Duration, DEFAULT_IDLE_DURATION),
+		idle2Duration = normalizeDuration(src.idle2Duration, DEFAULT_IDLE_DURATION),
+		extraIdles = extras,
+		extraIdleDurations = extraDurs,
+		walk = normalizeAnimId(src.walk),
+		run = normalizeAnimId(src.run),
+		jump = normalizeAnimId(src.jump),
+		fall = normalizeAnimId(src.fall),
+		climb = normalizeAnimId(src.climb),
+	}
+end
+
+-- ================= HÀM ĐỌC / GHI FILE TỰ ĐỘNG =================
+local function safeWriteJson(filename, dataTable)
+	if typeof(writefile) == "function" then
+		pcall(function()
+			writefile(filename, HttpService:JSONEncode(dataTable))
+		end)
+	end
+end
+
+local function safeReadJson(filename)
+	if typeof(isfile) == "function" and typeof(readfile) == "function" and isfile(filename) then
+		local ok, decoded = pcall(function()
+			return HttpService:JSONDecode(readfile(filename))
+		end)
+		if ok and type(decoded) == "table" then
+			return decoded
+		end
+	end
+	return nil
+end
+
+local function persistEmotes()
+	local env = (getgenv and getgenv()) or shared
+	env.ProSurfEmoteList = emoteList
+	safeWriteJson(EMOTE_FILE, emoteList)
+end
+
+local function loadEmotes()
+	local env = (getgenv and getgenv()) or shared
+	local fromFile = safeReadJson(EMOTE_FILE)
+	if fromFile then
+		emoteList = deepCopyEmotes(fromFile)
+		env.ProSurfEmoteList = emoteList
+		return
+	end
+	if type(env.ProSurfEmoteList) == "table" then
+		emoteList = deepCopyEmotes(env.ProSurfEmoteList)
+	end
+end
+
+local function persistActiveConfig()
+	local payload = {
+		styles = deepCopyStyles(flightStyles),
+		stands = deepCopyStandStyles(standStyles),
+		keybinds = cloneKeybinds(keybinds),
+	}
+	local env = (getgenv and getgenv()) or shared
+	env.ProSurfActiveConfig = payload
+	safeWriteJson(CONFIG_FILE, payload)
+end
+
+local function loadActiveConfig()
+	local env = (getgenv and getgenv()) or shared
+	local data = safeReadJson(CONFIG_FILE) or env.ProSurfActiveConfig
+	if type(data) == "table" then
+		if type(data.styles) == "table" then flightStyles = deepCopyStyles(data.styles) end
+		if type(data.stands) == "table" then standStyles = deepCopyStandStyles(data.stands) end
+		if type(data.keybinds) == "table" then keybinds = cloneKeybinds(data.keybinds) end
+	end
+end
+
+local function persistAnimPacks()
+	local env = (getgenv and getgenv()) or shared
+	env.ProSurfSavedAnimPacks = savedAnimPacks
+	safeWriteJson(ANIM_PACKS_FILE, savedAnimPacks)
+end
+
+local function loadAnimPacks()
+	local env = (getgenv and getgenv()) or shared
+	local fromFile = safeReadJson(ANIM_PACKS_FILE)
+	if fromFile then
+		savedAnimPacks = fromFile
+		env.ProSurfSavedAnimPacks = savedAnimPacks
+		return
+	end
+	if type(env.ProSurfSavedAnimPacks) == "table" then
+		savedAnimPacks = env.ProSurfSavedAnimPacks
+	end
+end
+
+local function persistActiveAnimPack()
+	local payload = {
+		active = animChangerActive,
+		name = currentPackName,
+		pack = normalizeAnimPack(currentAnimPack),
+	}
+	local env = (getgenv and getgenv()) or shared
+	env.ProSurfActiveAnimPack = payload
+	safeWriteJson(ACTIVE_ANIM_PACK_FILE, payload)
+end
+
+local function loadActiveAnimPack()
+	local env = (getgenv and getgenv()) or shared
+	local data = safeReadJson(ACTIVE_ANIM_PACK_FILE) or env.ProSurfActiveAnimPack
+	if type(data) == "table" then
+		if type(data.pack) == "table" then currentAnimPack = normalizeAnimPack(data.pack) end
+		if type(data.name) == "string" and data.name ~= "" then currentPackName = data.name end
+		animChangerActive = (data.active == true)
+	end
+end
+
+local function persistPresets()
+	local env = (getgenv and getgenv()) or shared
+	env.ProSurfFlightPresets = savedPresets
+	safeWriteJson(PRESET_FILE, savedPresets)
+end
+
+local function loadPresets()
+	local env = (getgenv and getgenv()) or shared
+	local fromFile = safeReadJson(PRESET_FILE)
+	if fromFile then
+		savedPresets = fromFile
+		env.ProSurfFlightPresets = savedPresets
+		return
+	end
+	if type(env.ProSurfFlightPresets) == "table" then
+		savedPresets = env.ProSurfFlightPresets
+	end
+end
+
+local function persistDuoPairs()
+	local env = (getgenv and getgenv()) or shared
+	env.ProSurfDuoPairs = savedDuoPairs
+	safeWriteJson(DUO_PAIRS_FILE, savedDuoPairs)
+end
+
+local function loadDuoPairs()
+	local env = (getgenv and getgenv()) or shared
+	local fromFile = safeReadJson(DUO_PAIRS_FILE)
+	if fromFile then
+		savedDuoPairs = fromFile
+		env.ProSurfDuoPairs = savedDuoPairs
+		return
+	end
+	if type(env.ProSurfDuoPairs) == "table" then
+		savedDuoPairs = env.ProSurfDuoPairs
+	end
+end
+
+loadActiveConfig()
+loadEmotes()
+loadAnimPacks()
+loadActiveAnimPack()
+loadPresets()
+loadDuoPairs()
+
+-- ================= LOGIC ANIM CHANGER =================
+local function captureOriginalAnimateIds(character)
+	if not character then return end
+	local animateScript = character:FindFirstChild("Animate")
+	if not animateScript then return end
+	for _, desc in ipairs(animateScript:GetDescendants()) do
+		if desc:IsA("Animation") and originalAnimateIds[desc] == nil then
+			originalAnimateIds[desc] = desc.AnimationId
+		end
+	end
+end
+
+local function restoreOriginalAnimateIds(character)
+	if not character then return end
+	local animateScript = character:FindFirstChild("Animate")
+	if not animateScript then return end
+	for _, desc in ipairs(animateScript:GetDescendants()) do
+		if desc:IsA("Animation") and originalAnimateIds[desc] then
+			desc.AnimationId = originalAnimateIds[desc]
+		end
+	end
+end
+
+local function getIdleSequence()
+	local seq = {}
+	if currentAnimPack.idle1 ~= "" then
+		table.insert(seq, { label = "Idle 1", id = currentAnimPack.idle1, duration = normalizeDuration(currentAnimPack.idle1Duration, DEFAULT_IDLE_DURATION) })
+	end
+	if currentAnimPack.idle2 ~= "" then
+		table.insert(seq, { label = "Idle 2", id = currentAnimPack.idle2, duration = normalizeDuration(currentAnimPack.idle2Duration, DEFAULT_IDLE_DURATION) })
+	end
+	local extras = currentAnimPack.extraIdles or {}
+	local durs = currentAnimPack.extraIdleDurations or {}
+	for i, id in ipairs(extras) do
+		if id ~= "" then
+			table.insert(seq, { label = "Idle " .. tostring(i + 2), id = id, duration = normalizeDuration(durs[i], DEFAULT_IDLE_DURATION) })
+		end
+	end
+	return seq
+end
+
+local function getAllIdleIds()
+	local seq = getIdleSequence()
+	local list = {}
+	for _, entry in ipairs(seq) do table.insert(list, entry.id) end
+	return list
+end
+
+local function stopForcedAnimTrack(fadeTime)
+	if forcedAnimTrack then
+		local oldTrack = forcedAnimTrack
+		forcedAnimTrack = nil
+		pcall(function()
+			oldTrack:Stop(fadeTime or 0.14)
+			task.delay((fadeTime or 0.14) + 0.05, function() pcall(function() oldTrack:Destroy() end) end)
+		end)
+	end
+	forcedAnimId = ""; forcedAnimState = ""; forcedAnimSlotIndex = 0
+end
+
+local function hasExternalActionPlaying(animator)
+	if not animator then return false end
+	local ok, tracks = pcall(function() return animator:GetPlayingAnimationTracks() end)
+	if not ok or type(tracks) ~= "table" then return false end
+	for _, track in ipairs(tracks) do
+		if track ~= forcedAnimTrack and track ~= currentAnimTrack and track ~= currentEmoteTrack and track ~= syncEmoteTrack then
+			local prio = track.Priority
+			if prio == Enum.AnimationPriority.Action or prio == Enum.AnimationPriority.Action2 or prio == Enum.AnimationPriority.Action3 or prio == Enum.AnimationPriority.Action4 then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function applyPackToAnimateScript(character, humanoid)
+	if not character or not humanoid then return end
+	captureOriginalAnimateIds(character)
+	local animateScript = character:FindFirstChild("Animate")
+	if not animateScript then return end
+	local idles = getAllIdleIds()
+	local walkId = currentAnimPack.walk
+	local runId = (currentAnimPack.run ~= "" and currentAnimPack.run) or walkId
+	local function setFolderIds(folderName, ids)
+		if #ids == 0 then return end
+		local folder = animateScript:FindFirstChild(folderName)
+		if not folder then return end
+		local idx = 0
+		for _, child in ipairs(folder:GetChildren()) do
+			if child:IsA("Animation") then
+				idx += 1
+				local chosen = ids[((idx - 1) % #ids) + 1]
+				if chosen and chosen ~= "" and child.AnimationId ~= chosen then child.AnimationId = chosen end
+			end
+		end
+	end
+	setFolderIds("idle", idles)
+	if walkId ~= "" then setFolderIds("walk", { walkId }) end
+	if runId ~= "" then setFolderIds("run", { runId }) end
+	if currentAnimPack.jump ~= "" then setFolderIds("jump", { currentAnimPack.jump }) end
+	if currentAnimPack.fall ~= "" then setFolderIds("fall", { currentAnimPack.fall }) end
+	if currentAnimPack.climb ~= "" then setFolderIds("climb", { currentAnimPack.climb }) end
+end
+
+local function playForcedTrackCrossfade(animator, animId, stateName, slotIndex, looped, fadeTime)
+	local animObj = Instance.new("Animation")
+	animObj.AnimationId = animId
+	local ok, newTrack = pcall(function() return animator:LoadAnimation(animObj) end)
+	if not ok or not newTrack then return end
+	newTrack.Priority = Enum.AnimationPriority.Movement
+	newTrack.Looped = looped
+	newTrack:Play(fadeTime or 0.14)
+	local prevTrack = forcedAnimTrack
+	forcedAnimTrack = newTrack; forcedAnimId = animId; forcedAnimState = stateName; forcedAnimSlotIndex = slotIndex or 0
+	if prevTrack then
+		pcall(function()
+			prevTrack:Stop(fadeTime or 0.14)
+			task.delay((fadeTime or 0.14) + 0.05, function() pcall(function() prevTrack:Destroy() end) end)
+		end)
+	end
+end
+
+local function updateForcedAnimPack(character, humanoid, dt)
+	if not animChangerActive or not character or not humanoid then
+		stopForcedAnimTrack(0.1); activeIdleSlotLabel = "Idle -"; return
+	end
+	if lastForcedCharacter ~= character then
+		lastForcedCharacter = character; stopForcedAnimTrack(0.05); currentIdlePickIndex = 1; idleElapsedTimer = 0
+	end
+	local animator = humanoid:FindFirstChildOfClass("Animator")
+	if not animator then stopForcedAnimTrack(0.1); return end
+	if isFlying or humanoid.Sit or (syncEmoteTrack and syncEmoteTrack.IsPlaying) or (activeEmoteIndex > 0 and currentEmoteTrack and currentEmoteTrack.IsPlaying) or hasExternalActionPlaying(animator) then
+		if forcedAnimTrack and forcedAnimTrack.IsPlaying then pcall(function() forcedAnimTrack:Stop(0.12) end) end
+		return
+	end
+	local rootPart = character:FindFirstChild("HumanoidRootPart")
+	local state = humanoid:GetState()
+	local targetState, targetSlotIndex, targetId = "idle", 0, ""
+	local vel = rootPart and rootPart.AssemblyLinearVelocity or Vector3.zero
+	local horizSpeed = Vector3.new(vel.X, 0, vel.Z).Magnitude
+	if state == Enum.HumanoidStateType.Climbing then targetState = "climb"; targetId = currentAnimPack.climb
+	elseif state == Enum.HumanoidStateType.Jumping then targetState = "jump"; targetId = currentAnimPack.jump
+	elseif state == Enum.HumanoidStateType.Freefall then targetState = "fall"; targetId = currentAnimPack.fall
+	elseif humanoid.MoveDirection.Magnitude > 0.05 or horizSpeed > 1.2 then
+		local moveSpeed = math.max(horizSpeed, humanoid.WalkSpeed)
+		if moveSpeed >= RUN_SPEED_THRESHOLD and currentAnimPack.run ~= "" then targetState = "run"; targetId = currentAnimPack.run
+		elseif currentAnimPack.walk ~= "" then targetState = "walk"; targetId = currentAnimPack.walk
+		else targetState = "run"; targetId = currentAnimPack.run end
+	else
+		targetState = "idle"
+		local seq = getIdleSequence()
+		if #seq > 0 then
+			if currentIdlePickIndex < 1 or currentIdlePickIndex > #seq then currentIdlePickIndex = 1; idleElapsedTimer = 0 end
+			local currentSlot = seq[currentIdlePickIndex]
+			idleElapsedTimer += (dt or 0.016)
+			if #seq > 1 and idleElapsedTimer >= currentSlot.duration then
+				idleElapsedTimer = 0; currentIdlePickIndex = (currentIdlePickIndex % #seq) + 1; currentSlot = seq[currentIdlePickIndex]
+			end
+			targetSlotIndex = currentIdlePickIndex; targetId = currentSlot.id
+			activeIdleSlotLabel = string.format("%s %.1f/%.1fs", currentSlot.label, math.min(idleElapsedTimer, currentSlot.duration), currentSlot.duration)
+		else activeIdleSlotLabel = "Idle -" end
+	end
+	if targetId == "" then stopForcedAnimTrack(0.1); return end
+	local slotChanged = (targetState == "idle" and forcedAnimState == "idle" and forcedAnimSlotIndex ~= targetSlotIndex)
+	if (not forcedAnimTrack) or forcedAnimId ~= targetId or forcedAnimState ~= targetState or slotChanged then
+		playForcedTrackCrossfade(animator, targetId, targetState, targetSlotIndex, targetState ~= "jump", (targetState == "idle" and forcedAnimState == "idle") and 0.14 or 0.12)
+	elseif forcedAnimTrack and not forcedAnimTrack.IsPlaying and targetState ~= "jump" then
+		pcall(function() forcedAnimTrack:Play(0.1) end)
+	end
+end
+
+local function startAnimChangerLoop(forceRefreshTracks)
+	if animHeartbeatConn then animHeartbeatConn:Disconnect(); animHeartbeatConn = nil end
+	if not animChangerActive then return end
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	applyPackToAnimateScript(char, hum)
+	local lastAnimateSync, lastBadgeTick = os.clock(), 0
+	animHeartbeatConn = RunService.Heartbeat:Connect(function(dt)
+		if not animChangerActive then return end
+		local c = player.Character
+		local h = c and c:FindFirstChildOfClass("Humanoid")
+		local now = os.clock()
+		if forceRefreshTracks or (now - lastAnimateSync >= 1.5) then
+			lastAnimateSync = now; forceRefreshTracks = false; applyPackToAnimateScript(c, h)
+		end
+		updateForcedAnimPack(c, h, dt)
+		if updateAnimBadge and (now - lastBadgeTick >= 0.2) then lastBadgeTick = now; updateAnimBadge() end
+	end)
+end
+
+local function stopAnimChangerPack()
+	animChangerActive = false; activePackCycleIndex = 0; activeIdleSlotLabel = "Idle -"
+	if animHeartbeatConn then animHeartbeatConn:Disconnect(); animHeartbeatConn = nil end
+	stopForcedAnimTrack(0.12); persistActiveAnimPack()
+	restoreOriginalAnimateIds(player.Character)
+	if updateAnimBadge then updateAnimBadge() end
+	if updatePackCycleLabel then updatePackCycleLabel() end
+	if rebuildSavedAnimsUI then rebuildSavedAnimsUI() end
+end
+
+local function activateAnimPack(packData, packLabel, autoStart)
+	currentAnimPack = normalizeAnimPack(packData)
+	currentPackName = tostring(packLabel or "Pack hiện tại")
+	currentIdlePickIndex = 1; idleElapsedTimer = 0; stopForcedAnimTrack(0.1)
+	if autoStart ~= false then animChangerActive = true end
+	persistActiveAnimPack()
+	if packNameBox then packNameBox.Text = currentPackName end
+	if syncPackToAnimInputs then syncPackToAnimInputs() end
+	if updateAnimBadge then updateAnimBadge() end
+	if animChangerActive then startAnimChangerLoop(true) end
+	if updatePackCycleLabel then updatePackCycleLabel() end
+	if rebuildSavedAnimsUI then rebuildSavedAnimsUI() end
+end
+
+local function getCycleablePacks()
+	local list = {}
+	if type(savedAnimPacks) == "table" then
+		for idx, item in ipairs(savedAnimPacks) do
+			if type(item) == "table" and type(item.pack) == "table" then
+				table.insert(list, { index = idx, name = tostring(item.name or ("Pack #" .. idx)), pack = normalizeAnimPack(item.pack) })
+			end
+		end
+	end
+	return list
+end
+
+local function cycleNextAnimPack()
+	local list = getCycleablePacks()
+	if #list == 0 then activateAnimPack(currentAnimPack, currentPackName, true); return end
+	if activePackCycleIndex < 1 or activePackCycleIndex > #list then activePackCycleIndex = 0 end
+	activePackCycleIndex = (activePackCycleIndex % #list) + 1
+	local chosen = list[activePackCycleIndex]
+	activateAnimPack(chosen.pack, chosen.name, true)
+end
+
+-- Sàn vô hình
+local function removeInvisibleFloor()
+	if invisibleFloor then invisibleFloor:Destroy(); invisibleFloor = nil end
+end
+local function ensureInvisibleFloor()
+	if not invisibleFloor or not invisibleFloor.Parent then
+		local part = Instance.new("Part")
+		part.Name = "SurfAirFloor"; part.Size = Vector3.new(18, 1, 18); part.Anchored = true; part.CanCollide = true; part.Transparency = 1; part.Parent = workspace
+		invisibleFloor = part
+	end
+end
+local function updateAirFloor(character, rootPart)
+	if not isFlying or not useAirFloor or not rootPart then removeInvisibleFloor(); return end
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	local ignoreList = { character }
+	if invisibleFloor then table.insert(ignoreList, invisibleFloor) end
+	rayParams.FilterDescendantsInstances = ignoreList
+	local rayResult = workspace:Raycast(rootPart.Position, Vector3.new(0, -(MAX_SCAN_DIST + 10), 0), rayParams)
+	if rayResult then
+		local dist = rootPart.Position.Y - rayResult.Position.Y
+		if dist >= MIN_SCAN_DIST and dist <= MAX_SCAN_DIST then
+			ensureInvisibleFloor()
+			invisibleFloor.CFrame = CFrame.new(rootPart.Position.X, rootPart.Position.Y - FLOOR_OFFSET_Y, rootPart.Position.Z)
+		else removeInvisibleFloor() end
+	else
+		ensureInvisibleFloor()
+		invisibleFloor.CFrame = CFrame.new(rootPart.Position.X, rootPart.Position.Y - FLOOR_OFFSET_Y, rootPart.Position.Z)
+	end
+end
+
+-- Sync & Nhảy Đôi
+local function stopSyncEmoteTrack()
+	if syncEmoteTrack then
+		local tr = syncEmoteTrack; syncEmoteTrack = nil
+		pcall(function() tr:Stop(0.12); tr:Destroy() end)
+	end
+	syncEmoteId = ""
+end
+
+local function stopSyncTarget()
+	syncTargetPlayer = nil
+	if syncHeartbeatConn then syncHeartbeatConn:Disconnect(); syncHeartbeatConn = nil end
+	stopSyncEmoteTrack()
+	if updateSyncStatusUI then updateSyncStatusUI() end
+end
+
+local function getTargetDanceTrack(targetPlayer)
+	local char = targetPlayer and targetPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local animator = hum and hum:FindFirstChildOfClass("Animator")
+	if not animator then return nil end
+	local ok, tracks = pcall(function() return animator:GetPlayingAnimationTracks() end)
+	if not ok or type(tracks) ~= "table" then return nil end
+	local bestTrack, bestScore = nil, -1
+	for _, tr in ipairs(tracks) do
+		local anim = tr.Animation
+		local id = anim and normalizeAnimId(anim.AnimationId) or ""
+		if id ~= "" and tr.IsPlaying then
+			local score = (tr.Priority == Enum.AnimationPriority.Action4 and 5) or (tr.Priority == Enum.AnimationPriority.Action3 and 4) or (tr.Priority == Enum.AnimationPriority.Action2 and 3) or (tr.Priority == Enum.AnimationPriority.Action and 2) or 1
+			if score >= bestScore then bestScore = score; bestTrack = tr end
+		end
+	end
+	return bestTrack
+end
+
+local function playSyncTrack(animId, timePos, speed)
+	local myHum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+	if not myHum then return end
+	local animator = myHum:FindFirstChildOfClass("Animator") or Instance.new("Animator", myHum)
+	if syncEmoteId ~= animId or not syncEmoteTrack then
+		stopSyncEmoteTrack()
+		local animObj = Instance.new("Animation"); animObj.AnimationId = animId
+		local ok, tr = pcall(function() return animator:LoadAnimation(animObj) end)
+		if ok and tr then
+			tr.Priority = Enum.AnimationPriority.Action4; tr.Looped = true; tr:Play(0.1)
+			syncEmoteTrack = tr; syncEmoteId = animId
+		end
+	end
+	if syncEmoteTrack then
+		if not syncEmoteTrack.IsPlaying then pcall(function() syncEmoteTrack:Play(0.08) end) end
+		if speed then pcall(function() syncEmoteTrack:AdjustSpeed(speed) end) end
+		if timePos and syncEmoteTrack.Length and syncEmoteTrack.Length > 0 then
+			local targetPos = timePos % syncEmoteTrack.Length
+			if math.abs(syncEmoteTrack.TimePosition - targetPos) > 0.18 then
+				pcall(function() syncEmoteTrack.TimePosition = targetPos end)
+			end
+		end
+	end
+end
+
+local function alignToTargetRelative(targetPlayer, sideSign)
+	local myRoot = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	local tRoot = targetPlayer and targetPlayer.Character and targetPlayer.Character:FindFirstChild("HumanoidRootPart")
+	if not myRoot or not tRoot then return end
+	local offX = (tonumber(duoConfig.offsetX) or 2.6) * (sideSign or 1)
+	local offY = tonumber(duoConfig.offsetY) or 0
+	local offZ = tonumber(duoConfig.offsetZ) or 0
+	local yaw = math.rad(tonumber(duoConfig.yawDeg) or 0)
+	local pitch = math.rad(tonumber(duoConfig.pitchDeg) or 0)
+	local targetCF = tRoot.CFrame * CFrame.new(offX, offY, offZ)
+	if faceEachOther then
+		local look = CFrame.lookAt(targetCF.Position, tRoot.Position)
+		myRoot.CFrame = look * CFrame.Angles(pitch, yaw, 0)
+	else
+		myRoot.CFrame = targetCF * CFrame.Angles(pitch, yaw, 0)
+	end
+end
+
+local function startSyncWithPlayer(targetPlayer, mode)
+	if not targetPlayer or targetPlayer == player then return end
+	stopSyncTarget()
+	syncTargetPlayer = targetPlayer; syncMode = mode or "copy"
+	syncHeartbeatConn = RunService.Heartbeat:Connect(function()
+		if not syncTargetPlayer or not syncTargetPlayer.Parent then stopSyncTarget(); return end
+		local tTrack = getTargetDanceTrack(syncTargetPlayer)
+		if syncMode == "copy" then
+			if tTrack and tTrack.Animation then
+				local id = normalizeAnimId(tTrack.Animation.AnimationId)
+				if id ~= "" then playSyncTrack(id, tTrack.TimePosition, tTrack.Speed) end
+			end
+		else
+			local leftId, rightId = normalizeAnimId(duoConfig.leftId), normalizeAnimId(duoConfig.rightId)
+			local targetId = (tTrack and tTrack.Animation) and normalizeAnimId(tTrack.Animation.AnimationId) or ""
+			local myId, sideSign = "", 1
+			if duoMyRole == "left" then myId = leftId ~= "" and leftId or rightId; sideSign = -1
+			elseif duoMyRole == "right" then myId = rightId ~= "" and rightId or leftId; sideSign = 1
+			else
+				if targetId ~= "" and targetId == leftId and rightId ~= "" then myId = rightId; sideSign = 1
+				elseif targetId ~= "" and targetId == rightId and leftId ~= "" then myId = leftId; sideSign = -1
+				else myId = rightId ~= "" and rightId or leftId; sideSign = 1 end
+			end
+			if duoFollowPosition then alignToTargetRelative(syncTargetPlayer, sideSign) end
+			if myId ~= "" then
+				playSyncTrack(myId, tTrack and tTrack.TimePosition or nil, (tTrack and tTrack.Speed and tTrack.Speed > 0) and tTrack.Speed or 1)
+			end
+		end
+	end)
+	if updateSyncStatusUI then updateSyncStatusUI() end
+end
+
+-- Emote
+local function stopCurrentEmoteTrack()
+	if currentEmoteTrack then
+		pcall(function() currentEmoteTrack:Stop(0.1); currentEmoteTrack:Destroy() end)
+		currentEmoteTrack = nil
+	end
+	currentEmoteId = ""; isEmotePaused = false
+end
+local function togglePauseEmote()
+	if not currentEmoteTrack then return end
+	isEmotePaused = not isEmotePaused
+	pcall(function()
+		if isEmotePaused then currentEmoteTrack:AdjustSpeed(0)
+		else if not currentEmoteTrack.IsPlaying then currentEmoteTrack:Play(0) end; currentEmoteTrack:AdjustSpeed(1) end
+	end)
+end
+local function playEmoteAtIndex(index, forceRestart)
+	if #emoteList == 0 then return end
+	index = ((index - 1) % #emoteList) + 1; activeEmoteIndex = index
+	local animId = normalizeAnimId(emoteList[activeEmoteIndex] and emoteList[activeEmoteIndex].animId)
+	if animId == "" then return end
+	local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+	if not hum then return end
+	if not forceRestart and currentEmoteId == animId and currentEmoteTrack and currentEmoteTrack.IsPlaying then return end
+	stopCurrentEmoteTrack()
+	local animator = hum:FindFirstChildOfClass("Animator") or Instance.new("Animator", hum)
+	local anim = Instance.new("Animation"); anim.AnimationId = animId
+	local ok, tr = pcall(function() return animator:LoadAnimation(anim) end)
+	if ok and tr then tr.Priority = Enum.AnimationPriority.Action4; tr.Looped = true; tr:Play(0.12); currentEmoteTrack = tr; currentEmoteId = animId; isEmotePaused = false end
+end
+local function cycleNextEmote()
+	if #emoteList == 0 then return end
+	playEmoteAtIndex((activeEmoteIndex % #emoteList) + 1, true)
+end
+local function stopAllListEmotes() activeEmoteIndex = 0; stopCurrentEmoteTrack() end
+local function clearAllEmoteHotkeys() for _, item in ipairs(emoteList) do item.hotkey = nil end; persistEmotes(); if rebuildEmoteListUI then rebuildEmoteListUI() end end
+local function clearAllAnimHotkeys() for _, item in ipairs(savedAnimPacks) do item.hotkey = nil end; persistAnimPacks(); if rebuildSavedAnimsUI then rebuildSavedAnimsUI() end end
+local function clearAllCustomItemHotkeys() clearAllEmoteHotkeys(); clearAllAnimHotkeys() end
+
+local function getDesiredAnimId()
+	if isStandMode then return normalizeAnimId((standStyles[activeStandIndex] or standStyles[1]).animId) end
+	return normalizeAnimId((flightStyles[activeStyleIndex] or flightStyles[1]).animId)
+end
+local function getActiveSpeed()
+	if isStandMode then return (standStyles[activeStandIndex] or standStyles[1]).speed or 75 end
+	return (flightStyles[activeStyleIndex] or flightStyles[1]).speed or 65
+end
+local function stopCurrentCustomAnim()
+	if currentAnimTrack then pcall(function() currentAnimTrack:Stop(0.1); currentAnimTrack:Destroy() end); currentAnimTrack = nil end
+	currentAnimId = ""
+end
+local function applyStyleAnimation(forceRestart)
+	local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+	if not hum then return end
+	local animId = getDesiredAnimId()
+	if animId == "" then stopCurrentCustomAnim(); return end
+	if not forceRestart and currentAnimId == animId and currentAnimTrack and currentAnimTrack.IsPlaying then return end
+	stopCurrentCustomAnim()
+	local animator = hum:FindFirstChildOfClass("Animator") or Instance.new("Animator", hum)
+	local anim = Instance.new("Animation"); anim.AnimationId = animId
+	local ok, tr = pcall(function() return animator:LoadAnimation(anim) end)
+	if ok and tr then tr.Priority = Enum.AnimationPriority.Action3; tr.Looped = true; tr:Play(0.12); currentAnimTrack = tr; currentAnimId = animId end
+end
+
+-- ================= TẠO GUI AN TOÀN =================
+local function getGuiParent()
+	local pg = player:FindFirstChildOfClass("PlayerGui")
+	if pg then return pg end
+	local ok, cg = pcall(function() return game:GetService("CoreGui") end)
+	return (ok and cg) or workspace
+end
+
+local oldGui = getGuiParent():FindFirstChild("ProSurfFlightManagerGUI")
+if oldGui then oldGui:Destroy() end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "ProSurfFlightManagerGUI"
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = getGuiParent()
+
+local GUI_FULL_SIZE = UDim2.new(0, 386, 0, 504)
+local GUI_MINI_SIZE = UDim2.new(0, 386, 0, 32)
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = GUI_FULL_SIZE
+mainFrame.Position = UDim2.new(0.02, 0, 0.12, 0)
+mainFrame.BackgroundColor3 = Color3.fromRGB(18, 20, 26)
+mainFrame.BackgroundTransparency = 0.08
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Parent = screenGui
+Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 10)
+
+local mainStroke = Instance.new("UIStroke")
+mainStroke.Color = Color3.fromRGB(0, 175, 255); mainStroke.Thickness = 1.5; mainStroke.Parent = mainFrame
+
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 32); header.BackgroundColor3 = Color3.fromRGB(26, 30, 40); header.BorderSizePixel = 0; header.Parent = mainFrame
+Instance.new("UICorner", header).CornerRadius = UDim.new(0, 10)
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -70, 1, 0); titleLabel.Position = UDim2.new(0, 10, 0, 0); titleLabel.BackgroundTransparency = 1
+titleLabel.Text = "🏄 SURF FLIGHT PRESETS"; titleLabel.TextColor3 = Color3.fromRGB(0, 210, 255); titleLabel.Font = Enum.Font.GothamBold; titleLabel.TextSize = 13; titleLabel.TextXAlignment = Enum.TextXAlignment.Left; titleLabel.Parent = header
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.new(0, 24, 0, 22); toggleBtn.Position = UDim2.new(1, -30, 0.5, -11); toggleBtn.BackgroundColor3 = Color3.fromRGB(45, 52, 68)
+toggleBtn.Text = "-"; toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255); toggleBtn.Font = Enum.Font.GothamBold; toggleBtn.TextSize = 15; toggleBtn.Parent = header
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 6)
+
+local draggingGUI, dragStartGUI, startPosGUI
+header.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then draggingGUI = true; dragStartGUI = input.Position; startPosGUI = mainFrame.Position end
+end)
+UserInputService.InputChanged:Connect(function(input)
+	if draggingGUI and input.UserInputType == Enum.UserInputType.MouseMovement then
+		local d = input.Position - dragStartGUI
+		mainFrame.Position = UDim2.new(startPosGUI.X.Scale, startPosGUI.X.Offset + d.X, startPosGUI.Y.Scale, startPosGUI.Y.Offset + d.Y)
+	end
+end)
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then draggingGUI = false end
+end)
+
+local contentFrame = Instance.new("Frame")
+contentFrame.Size = UDim2.new(1, 0, 1, -34); contentFrame.Position = UDim2.new(0, 0, 0, 34); contentFrame.BackgroundTransparency = 1; contentFrame.Parent = mainFrame
+
+local isMinimized = false
+toggleBtn.MouseButton1Click:Connect(function()
+	isMinimized = not isMinimized; contentFrame.Visible = not isMinimized; mainFrame.Size = isMinimized and GUI_MINI_SIZE or GUI_FULL_SIZE; toggleBtn.Text = isMinimized and "+" or "-"
+end)
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -16, 0, 20); statusLabel.Position = UDim2.new(0, 8, 0, 2); statusLabel.BackgroundTransparency = 1
+statusLabel.Text = "[G] Bay: TẮT | [H] Neo: TẮT | Kiểu 1"; statusLabel.TextColor3 = Color3.fromRGB(220, 225, 235); statusLabel.Font = Enum.Font.GothamSemibold; statusLabel.TextSize = 10.5; statusLabel.TextXAlignment = Enum.TextXAlignment.Left; statusLabel.Parent = contentFrame
+
+local tabButtons = {}
+local tabConfigs = {
+	{ text = "Bay & Lưu", index = 1, w = 0.21 },
+	{ text = "Emote", index = 2, w = 0.16 },
+	{ text = "Anim Pack", index = 3, w = 0.22 },
+	{ text = "Sync/Đôi", index = 5, w = 0.23 },
+	{ text = "Phím", index = 4, w = 0.18 },
+}
+local curX = 0
+for i, cfg in ipairs(tabConfigs) do
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(cfg.w, -4, 0, 24); btn.Position = UDim2.new(curX, (i == 1 and 8 or 2), 0, 24); curX += cfg.w
+	btn.BackgroundColor3 = (cfg.index == 1) and Color3.fromRGB(0, 150, 230) or Color3.fromRGB(36, 42, 56)
+	btn.Text = cfg.text; btn.TextColor3 = (cfg.index == 1) and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(210, 220, 240)
+	btn.Font = Enum.Font.GothamBold; btn.TextSize = 10; btn.Parent = contentFrame
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+	tabButtons[cfg.index] = btn
+end
+
+-- TAB 1
+local mainTabFrame = Instance.new("Frame"); mainTabFrame.Size = UDim2.new(1, 0, 1, -52); mainTabFrame.Position = UDim2.new(0, 0, 0, 52); mainTabFrame.BackgroundTransparency = 1; mainTabFrame.Parent = contentFrame
+local styleRows = {}
+for i = 1, 3 do
+	local row = Instance.new("Frame"); row.Size = UDim2.new(1, -16, 0, 34); row.Position = UDim2.new(0, 8, 0, (i - 1) * 38); row.BackgroundColor3 = Color3.fromRGB(28, 32, 42); row.BorderSizePixel = 0; row.Parent = mainTabFrame; Instance.new("UICorner", row).CornerRadius = UDim.new(0, 7)
+	local rowStroke = Instance.new("UIStroke"); rowStroke.Color = Color3.fromRGB(55, 62, 80); rowStroke.Thickness = 1; rowStroke.Parent = row
+	local selectBtn = Instance.new("TextButton"); selectBtn.Size = UDim2.new(0, 56, 0, 24); selectBtn.Position = UDim2.new(0, 6, 0.5, -12); selectBtn.BackgroundColor3 = Color3.fromRGB(42, 48, 62); selectBtn.Text = "Kiểu " .. i; selectBtn.TextColor3 = Color3.fromRGB(255, 255, 255); selectBtn.Font = Enum.Font.GothamBold; selectBtn.TextSize = 11; selectBtn.Parent = row; Instance.new("UICorner", selectBtn).CornerRadius = UDim.new(0, 6)
+	local idBox = Instance.new("TextBox"); idBox.Size = UDim2.new(1, -152, 0, 24); idBox.Position = UDim2.new(0, 68, 0.5, -12); idBox.BackgroundColor3 = Color3.fromRGB(16, 18, 24); idBox.Text = flightStyles[i].animId; idBox.PlaceholderText = "Bay Anim ID " .. i .. "..."; idBox.TextColor3 = Color3.fromRGB(255, 255, 255); idBox.Font = Enum.Font.Gotham; idBox.TextSize = 11; idBox.ClearTextOnFocus = false; idBox.Parent = row; Instance.new("UICorner", idBox).CornerRadius = UDim.new(0, 6)
+	local speedBox = Instance.new("TextBox"); speedBox.Size = UDim2.new(0, 70, 0, 24); speedBox.Position = UDim2.new(1, -76, 0.5, -12); speedBox.BackgroundColor3 = Color3.fromRGB(16, 18, 24); speedBox.Text = tostring(flightStyles[i].speed); speedBox.TextColor3 = Color3.fromRGB(90, 225, 255); speedBox.Font = Enum.Font.GothamBold; speedBox.TextSize = 11; speedBox.ClearTextOnFocus = false; speedBox.Parent = row; Instance.new("UICorner", speedBox).CornerRadius = UDim.new(0, 6)
+	styleRows[i] = { row = row, stroke = rowStroke, selectBtn = selectBtn, idBox = idBox, speedBox = speedBox }
+end
+local standRows = {}
+for i = 1, 2 do
+	local sRow = Instance.new("Frame"); sRow.Size = UDim2.new(1, -16, 0, 34); sRow.Position = UDim2.new(0, 8, 0, 118 + (i - 1) * 38); sRow.BackgroundColor3 = Color3.fromRGB(32, 28, 44); sRow.BorderSizePixel = 0; sRow.Parent = mainTabFrame; Instance.new("UICorner", sRow).CornerRadius = UDim.new(0, 7)
+	local sStroke = Instance.new("UIStroke"); sStroke.Color = Color3.fromRGB(85, 70, 115); sStroke.Thickness = 1; sStroke.Parent = sRow
+	local sBtn = Instance.new("TextButton"); sBtn.Size = UDim2.new(0, 68, 0, 24); sBtn.Position = UDim2.new(0, 6, 0.5, -12); sBtn.BackgroundColor3 = Color3.fromRGB(58, 48, 82); sBtn.Text = "Đứng " .. i; sBtn.TextColor3 = Color3.fromRGB(235, 225, 255); sBtn.Font = Enum.Font.GothamBold; sBtn.TextSize = 11; sBtn.Parent = sRow; Instance.new("UICorner", sBtn).CornerRadius = UDim.new(0, 6)
+	local sIdBox = Instance.new("TextBox"); sIdBox.Size = UDim2.new(1, -158, 0, 24); sIdBox.Position = UDim2.new(0, 80, 0.5, -12); sIdBox.BackgroundColor3 = Color3.fromRGB(16, 18, 24); sIdBox.Text = standStyles[i].animId; sIdBox.PlaceholderText = "Stand Anim ID " .. i .. "..."; sIdBox.TextColor3 = Color3.fromRGB(240, 220, 255); sIdBox.Font = Enum.Font.Gotham; sIdBox.TextSize = 11; sIdBox.ClearTextOnFocus = false; sIdBox.Parent = sRow; Instance.new("UICorner", sIdBox).CornerRadius = UDim.new(0, 6)
+	local sSpeedBox = Instance.new("TextBox"); sSpeedBox.Size = UDim2.new(0, 70, 0, 24); sSpeedBox.Position = UDim2.new(1, -76, 0.5, -12); sSpeedBox.BackgroundColor3 = Color3.fromRGB(16, 18, 24); sSpeedBox.Text = tostring(standStyles[i].speed); sSpeedBox.TextColor3 = Color3.fromRGB(215, 165, 255); sSpeedBox.Font = Enum.Font.GothamBold; sSpeedBox.TextSize = 11; sSpeedBox.ClearTextOnFocus = false; sSpeedBox.Parent = sRow; Instance.new("UICorner", sSpeedBox).CornerRadius = UDim.new(0, 6)
+	standRows[i] = { row = sRow, stroke = sStroke, btn = sBtn, idBox = sIdBox, speedBox = sSpeedBox }
+end
+local presetNameBox = Instance.new("TextBox"); presetNameBox.Size = UDim2.new(1, -104, 0, 28); presetNameBox.Position = UDim2.new(0, 8, 0, 198); presetNameBox.BackgroundColor3 = Color3.fromRGB(16, 18, 24); presetNameBox.PlaceholderText = "Đặt tên bộ bay..."; presetNameBox.TextColor3 = Color3.fromRGB(255, 255, 255); presetNameBox.Font = Enum.Font.Gotham; presetNameBox.TextSize = 11.5; presetNameBox.ClearTextOnFocus = false; presetNameBox.Parent = mainTabFrame; Instance.new("UICorner", presetNameBox).CornerRadius = UDim.new(0, 6)
+local savePresetBtn = Instance.new("TextButton"); savePresetBtn.Size = UDim2.new(0, 84, 0, 28); savePresetBtn.Position = UDim2.new(1, -92, 0, 198); savePresetBtn.BackgroundColor3 = Color3.fromRGB(0, 150, 230); savePresetBtn.Text = "+ Lưu bộ"; savePresetBtn.TextColor3 = Color3.fromRGB(255, 255, 255); savePresetBtn.Font = Enum.Font.GothamBold; savePresetBtn.TextSize = 12; savePresetBtn.Parent = mainTabFrame; Instance.new("UICorner", savePresetBtn).CornerRadius = UDim.new(0, 6)
+local listTitle = Instance.new("TextLabel"); listTitle.Size = UDim2.new(1, -16, 0, 18); listTitle.Position = UDim2.new(0, 8, 0, 230); listTitle.BackgroundTransparency = 1; listTitle.Text = "DANH SÁCH BỘ BAY ĐÃ LƯU:"; listTitle.TextColor3 = Color3.fromRGB(150, 195, 255); listTitle.Font = Enum.Font.GothamBold; listTitle.TextSize = 10.5; listTitle.TextXAlignment = Enum.TextXAlignment.Left; listTitle.Parent = mainTabFrame
+local presetScroll = Instance.new("ScrollingFrame"); presetScroll.Size = UDim2.new(1, -16, 0, 184); presetScroll.Position = UDim2.new(0, 8, 0, 250); presetScroll.BackgroundColor3 = Color3.fromRGB(23, 26, 35); presetScroll.BorderSizePixel = 0; presetScroll.ScrollBarThickness = 4; presetScroll.CanvasSize = UDim2.new(0, 0, 0, 0); presetScroll.Parent = mainTabFrame; Instance.new("UICorner", presetScroll).CornerRadius = UDim.new(0, 7)
+local listLayout = Instance.new("UIListLayout"); listLayout.Padding = UDim.new(0, 4); listLayout.SortOrder = Enum.SortOrder.LayoutOrder; listLayout.Parent = presetScroll
+listLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function() presetScroll.CanvasSize = UDim2.new(0, 0, 0, listLayout.AbsoluteContentSize.Y + 8) end)
+
+-- TAB 2
+local emoteTabFrame = Instance.new("Frame"); emoteTabFrame.Size = UDim2.new(1, 0, 1, -52); emoteTabFrame.Position = UDim2.new(0, 0, 0, 52); emoteTabFrame.BackgroundTransparency = 1; emoteTabFrame.Visible = false; emoteTabFrame.Parent = contentFrame
+local emoteNameInput = Instance.new("TextBox"); emoteNameInput.Size = UDim2.new(0, 96, 0, 28); emoteNameInput.Position = UDim2.new(0, 8, 0, 0); emoteNameInput.BackgroundColor3 = Color3.fromRGB(16, 18, 24); emoteNameInput.PlaceholderText = "Tên emote..."; emoteNameInput.TextColor3 = Color3.fromRGB(255, 255, 255); emoteNameInput.Font = Enum.Font.Gotham; emoteNameInput.TextSize = 11; emoteNameInput.ClearTextOnFocus = false; emoteNameInput.Parent = emoteTabFrame; Instance.new("UICorner", emoteNameInput).CornerRadius = UDim.new(0, 6)
+local emoteIdInput = Instance.new("TextBox"); emoteIdInput.Size = UDim2.new(1, -184, 0, 28); emoteIdInput.Position = UDim2.new(0, 108, 0, 0); emoteIdInput.BackgroundColor3 = Color3.fromRGB(16, 18, 24); emoteIdInput.PlaceholderText = "Emote ID..."; emoteIdInput.TextColor3 = Color3.fromRGB(255, 255, 255); emoteIdInput.Font = Enum.Font.Gotham; emoteIdInput.TextSize = 11; emoteIdInput.ClearTextOnFocus = false; emoteIdInput.Parent = emoteTabFrame; Instance.new("UICorner", emoteIdInput).CornerRadius = UDim.new(0, 6)
+local addEmoteBtn = Instance.new("TextButton"); addEmoteBtn.Size = UDim2.new(0, 66, 0, 28); addEmoteBtn.Position = UDim2.new(1, -74, 0, 0); addEmoteBtn.BackgroundColor3 = Color3.fromRGB(0, 165, 120); addEmoteBtn.Text = "+ Thêm"; addEmoteBtn.TextColor3 = Color3.fromRGB(255, 255, 255); addEmoteBtn.Font = Enum.Font.GothamBold; addEmoteBtn.TextSize = 11.5; addEmoteBtn.Parent = emoteTabFrame; Instance.new("UICorner", addEmoteBtn).CornerRadius = UDim.new(0, 6)
+local emoteActionBar = Instance.new("Frame"); emoteActionBar.Size = UDim2.new(1, -16, 0, 26); emoteActionBar.Position = UDim2.new(0, 8, 0, 34); emoteActionBar.BackgroundTransparency = 1; emoteActionBar.Parent = emoteTabFrame
+local nextEmoteBtn = Instance.new("TextButton"); nextEmoteBtn.Size = UDim2.new(0.40, -3, 1, 0); nextEmoteBtn.BackgroundColor3 = Color3.fromRGB(45, 95, 185); nextEmoteBtn.Text = "Tiếp [" .. keybinds.cycleEmote .. "]"; nextEmoteBtn.TextColor3 = Color3.fromRGB(255, 255, 255); nextEmoteBtn.Font = Enum.Font.GothamBold; nextEmoteBtn.TextSize = 10.5; nextEmoteBtn.Parent = emoteActionBar; Instance.new("UICorner", nextEmoteBtn).CornerRadius = UDim.new(0, 6)
+local pauseEmoteBtn = Instance.new("TextButton"); pauseEmoteBtn.Size = UDim2.new(0.30, -3, 1, 0); pauseEmoteBtn.Position = UDim2.new(0.40, 2, 0, 0); pauseEmoteBtn.BackgroundColor3 = Color3.fromRGB(185, 130, 35); pauseEmoteBtn.Text = "Dừng [" .. keybinds.pauseEmote .. "]"; pauseEmoteBtn.TextColor3 = Color3.fromRGB(255, 255, 255); pauseEmoteBtn.Font = Enum.Font.GothamBold; pauseEmoteBtn.TextSize = 10.5; pauseEmoteBtn.Parent = emoteActionBar; Instance.new("UICorner", pauseEmoteBtn).CornerRadius = UDim.new(0, 6)
+local stopEmotesBtn = Instance.new("TextButton"); stopEmotesBtn.Size = UDim2.new(0.30, -3, 1, 0); stopEmotesBtn.Position = UDim2.new(0.70, 3, 0, 0); stopEmotesBtn.BackgroundColor3 = Color3.fromRGB(175, 65, 55); stopEmotesBtn.Text = "Tắt [" .. keybinds.stopEmotes .. "]"; stopEmotesBtn.TextColor3 = Color3.fromRGB(255, 255, 255); stopEmotesBtn.Font = Enum.Font.GothamBold; stopEmotesBtn.TextSize = 10.5; stopEmotesBtn.Parent = emoteActionBar; Instance.new("UICorner", stopEmotesBtn).CornerRadius = UDim.new(0, 6)
+local emoteInfoLbl = Instance.new("TextLabel"); emoteInfoLbl.Size = UDim2.new(1, -172, 0, 18); emoteInfoLbl.Position = UDim2.new(0, 8, 0, 64); emoteInfoLbl.BackgroundTransparency = 1; emoteInfoLbl.Text = "DANH SÁCH EMOTE (0):"; emoteInfoLbl.TextColor3 = Color3.fromRGB(130, 225, 185); emoteInfoLbl.Font = Enum.Font.GothamBold; emoteInfoLbl.TextSize = 10; emoteInfoLbl.TextXAlignment = Enum.TextXAlignment.Left; emoteInfoLbl.Parent = emoteTabFrame
+local resetEmoteKeysBtn = Instance.new("TextButton"); resetEmoteKeysBtn.Size = UDim2.new(0, 84, 0, 18); resetEmoteKeysBtn.Position = UDim2.new(1, -162, 0, 64); resetEmoteKeysBtn.BackgroundColor3 = Color3.fromRGB(68, 52, 34); resetEmoteKeysBtn.Text = "Đặt lại phím"; resetEmoteKeysBtn.TextColor3 = Color3.fromRGB(255, 215, 130); resetEmoteKeysBtn.Font = Enum.Font.GothamBold; resetEmoteKeysBtn.TextSize = 9.5; resetEmoteKeysBtn.Parent = emoteTabFrame; Instance.new("UICorner", resetEmoteKeysBtn).CornerRadius = UDim.new(0, 5)
+local clearAllEmotesBtn = Instance.new("TextButton"); clearAllEmotesBtn.Size = UDim2.new(0, 64, 0, 18); clearAllEmotesBtn.Position = UDim2.new(1, -72, 0, 64); clearAllEmotesBtn.BackgroundColor3 = Color3.fromRGB(70, 35, 42); clearAllEmotesBtn.Text = "Xóa hết"; clearAllEmotesBtn.TextColor3 = Color3.fromRGB(255, 165, 165); clearAllEmotesBtn.Font = Enum.Font.GothamBold; clearAllEmotesBtn.TextSize = 10; clearAllEmotesBtn.Parent = emoteTabFrame; Instance.new("UICorner", clearAllEmotesBtn).CornerRadius = UDim.new(0, 5)
+local emoteScroll = Instance.new("ScrollingFrame"); emoteScroll.Size = UDim2.new(1, -16, 0, 350); emoteScroll.Position = UDim2.new(0, 8, 0, 86); emoteScroll.BackgroundColor3 = Color3.fromRGB(23, 26, 35); emoteScroll.BorderSizePixel = 0; emoteScroll.ScrollBarThickness = 4; emoteScroll.CanvasSize = UDim2.new(0, 0, 0, 0); emoteScroll.Parent = emoteTabFrame; Instance.new("UICorner", emoteScroll).CornerRadius = UDim.new(0, 7)
+local emoteListLayout = Instance.new("UIListLayout"); emoteListLayout.Padding = UDim.new(0, 4); emoteListLayout.SortOrder = Enum.SortOrder.LayoutOrder; emoteListLayout.Parent = emoteScroll
+emoteListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function() emoteScroll.CanvasSize = UDim2.new(0, 0, 0, emoteListLayout.AbsoluteContentSize.Y + 8) end)
+
+-- TAB 3
+local animTabFrame = Instance.new("Frame"); animTabFrame.Size = UDim2.new(1, 0, 1, -52); animTabFrame.Position = UDim2.new(0, 0, 0, 52); animTabFrame.BackgroundTransparency = 1; animTabFrame.Visible = false; animTabFrame.Parent = contentFrame
+local animScroll = Instance.new("ScrollingFrame"); animScroll.Size = UDim2.new(1, -16, 1, -6); animScroll.Position = UDim2.new(0, 8, 0, 2); animScroll.BackgroundColor3 = Color3.fromRGB(22, 24, 30); animScroll.BorderSizePixel = 0; animScroll.ScrollBarThickness = 4; animScroll.CanvasSize = UDim2.new(0, 0, 0, 0); animScroll.Parent = animTabFrame; Instance.new("UICorner", animScroll).CornerRadius = UDim.new(0, 8)
+local animLayout = Instance.new("UIListLayout"); animLayout.Padding = UDim.new(0, 5); animLayout.SortOrder = Enum.SortOrder.LayoutOrder; animLayout.Parent = animScroll
+animLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function() animScroll.CanvasSize = UDim2.new(0, 0, 0, animLayout.AbsoluteContentSize.Y + 14) end)
+local animOrder = 0
+local function nextAnimOrder() animOrder += 1; return animOrder end
+
+local animHeaderRow = Instance.new("Frame"); animHeaderRow.Size = UDim2.new(1, -8, 0, 26); animHeaderRow.BackgroundTransparency = 1; animHeaderRow.LayoutOrder = nextAnimOrder(); animHeaderRow.Parent = animScroll
+local animHeaderLbl = Instance.new("TextLabel"); animHeaderLbl.Size = UDim2.new(1, -168, 1, 0); animHeaderLbl.Position = UDim2.new(0, 4, 0, 0); animHeaderLbl.BackgroundTransparency = 1; animHeaderLbl.Text = "Anim Changer"; animHeaderLbl.TextColor3 = Color3.fromRGB(240, 242, 248); animHeaderLbl.Font = Enum.Font.GothamBold; animHeaderLbl.TextSize = 15; animHeaderLbl.TextXAlignment = Enum.TextXAlignment.Left; animHeaderLbl.Parent = animHeaderRow
+local animSlotBadge = Instance.new("TextLabel"); animSlotBadge.Size = UDim2.new(0, 84, 0, 20); animSlotBadge.Position = UDim2.new(1, -174, 0.5, -10); animSlotBadge.BackgroundColor3 = Color3.fromRGB(32, 38, 52); animSlotBadge.Text = "Idle -"; animSlotBadge.TextColor3 = Color3.fromRGB(130, 225, 255); animSlotBadge.Font = Enum.Font.GothamBold; animSlotBadge.TextSize = 9.5; animSlotBadge.Parent = animHeaderRow; Instance.new("UICorner", animSlotBadge).CornerRadius = UDim.new(0, 5)
+local animStateBadge = Instance.new("TextLabel"); animStateBadge.Size = UDim2.new(0, 84, 0, 20); animStateBadge.Position = UDim2.new(1, -86, 0.5, -10); animStateBadge.BackgroundColor3 = Color3.fromRGB(48, 52, 62); animStateBadge.Text = "CHƯA BẬT"; animStateBadge.TextColor3 = Color3.fromRGB(185, 190, 200); animStateBadge.Font = Enum.Font.GothamBold; animStateBadge.TextSize = 9.5; animStateBadge.Parent = animHeaderRow; Instance.new("UICorner", animStateBadge).CornerRadius = UDim.new(0, 5)
+
+local function createAnimInputRow(leftLabelText, placeholderText, initialVal)
+	local boxCard = Instance.new("Frame"); boxCard.Size = UDim2.new(1, -8, 0, 36); boxCard.BackgroundColor3 = Color3.fromRGB(34, 34, 37); boxCard.BorderSizePixel = 0; boxCard.LayoutOrder = nextAnimOrder(); boxCard.Parent = animScroll; Instance.new("UICorner", boxCard).CornerRadius = UDim.new(0, 6)
+	local lbl = Instance.new("TextLabel"); lbl.Size = UDim2.new(0.42, -8, 1, 0); lbl.Position = UDim2.new(0, 10, 0, 0); lbl.BackgroundTransparency = 1; lbl.Text = leftLabelText; lbl.TextColor3 = Color3.fromRGB(225, 226, 232); lbl.Font = Enum.Font.Gotham; lbl.TextSize = 11.5; lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = boxCard
+	local inputBox = Instance.new("TextBox"); inputBox.Size = UDim2.new(0.55, -6, 0, 26); inputBox.Position = UDim2.new(0.44, 0, 0.5, -13); inputBox.BackgroundColor3 = Color3.fromRGB(48, 48, 52); inputBox.Text = initialVal or ""; inputBox.PlaceholderText = placeholderText; inputBox.TextColor3 = Color3.fromRGB(245, 245, 250); inputBox.Font = Enum.Font.Gotham; inputBox.TextSize = 11; inputBox.ClearTextOnFocus = false; inputBox.Parent = boxCard; Instance.new("UICorner", inputBox).CornerRadius = UDim.new(0, 5)
+	return inputBox
+end
+local function createIdleSlotRow(labelText, placeholderText, initialId, initialDuration)
+	local boxCard = Instance.new("Frame"); boxCard.Size = UDim2.new(1, -8, 0, 36); boxCard.BackgroundColor3 = Color3.fromRGB(34, 34, 37); boxCard.BorderSizePixel = 0; boxCard.LayoutOrder = nextAnimOrder(); boxCard.Parent = animScroll; Instance.new("UICorner", boxCard).CornerRadius = UDim.new(0, 6)
+	local lbl = Instance.new("TextLabel"); lbl.Size = UDim2.new(0, 64, 1, 0); lbl.Position = UDim2.new(0, 8, 0, 0); lbl.BackgroundTransparency = 1; lbl.Text = labelText; lbl.TextColor3 = Color3.fromRGB(225, 226, 232); lbl.Font = Enum.Font.Gotham; lbl.TextSize = 11; lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = boxCard
+	local idBox = Instance.new("TextBox"); idBox.Size = UDim2.new(1, -134, 0, 26); idBox.Position = UDim2.new(0, 72, 0.5, -13); idBox.BackgroundColor3 = Color3.fromRGB(48, 48, 52); idBox.Text = initialId or ""; idBox.PlaceholderText = placeholderText; idBox.TextColor3 = Color3.fromRGB(245, 245, 250); idBox.Font = Enum.Font.Gotham; idBox.TextSize = 10.5; idBox.ClearTextOnFocus = false; idBox.Parent = boxCard; Instance.new("UICorner", idBox).CornerRadius = UDim.new(0, 5)
+	local durBox = Instance.new("TextBox"); durBox.Size = UDim2.new(0, 52, 0, 26); durBox.Position = UDim2.new(1, -58, 0.5, -13); durBox.BackgroundColor3 = Color3.fromRGB(40, 46, 58); durBox.Text = tostring(initialDuration or DEFAULT_IDLE_DURATION); durBox.TextColor3 = Color3.fromRGB(120, 225, 255); durBox.Font = Enum.Font.GothamBold; durBox.TextSize = 10.5; durBox.ClearTextOnFocus = false; durBox.Parent = boxCard; Instance.new("UICorner", durBox).CornerRadius = UDim.new(0, 5)
+	return idBox, durBox
+end
+
+local idle1Box, idle1DurBox = createIdleSlotRow("Idle 1", "ID đứng 1...", currentAnimPack.idle1, currentAnimPack.idle1Duration)
+local idle2Box, idle2DurBox = createIdleSlotRow("Idle 2", "ID đứng 2...", currentAnimPack.idle2, currentAnimPack.idle2Duration)
+local addIdleRowBtn = Instance.new("TextButton"); addIdleRowBtn.Size = UDim2.new(1, -8, 0, 36); addIdleRowBtn.BackgroundColor3 = Color3.fromRGB(34, 34, 37); addIdleRowBtn.Text = "+ Thêm ID Idle (ID + Giây)"; addIdleRowBtn.TextColor3 = Color3.fromRGB(230, 232, 238); addIdleRowBtn.Font = Enum.Font.GothamMedium; addIdleRowBtn.TextSize = 11.5; addIdleRowBtn.LayoutOrder = nextAnimOrder(); addIdleRowBtn.Parent = animScroll; Instance.new("UICorner", addIdleRowBtn).CornerRadius = UDim.new(0, 6)
+local extraIdlesContainer = Instance.new("Frame"); extraIdlesContainer.Size = UDim2.new(1, -8, 0, 0); extraIdlesContainer.BackgroundTransparency = 1; extraIdlesContainer.LayoutOrder = nextAnimOrder(); extraIdlesContainer.Parent = animScroll
+local extraIdlesLayout = Instance.new("UIListLayout"); extraIdlesLayout.Padding = UDim.new(0, 5); extraIdlesLayout.SortOrder = Enum.SortOrder.LayoutOrder; extraIdlesLayout.Parent = extraIdlesContainer
+extraIdlesLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+	local h = extraIdlesLayout.AbsoluteContentSize.Y
+	extraIdlesContainer.Size = UDim2.new(1, -8, 0, h > 0 and (h + 2) or 0)
+end)
+
+local walkBox = createAnimInputRow("Walk ID", "ID dáng đi...", currentAnimPack.walk)
+local runBox = createAnimInputRow("Run ID", "ID dáng chạy...", currentAnimPack.run)
+local jumpBox = createAnimInputRow("Jump ID", "ID dáng nhảy...", currentAnimPack.jump)
+local fallBox = createAnimInputRow("Fall ID", "ID dáng rơi...", currentAnimPack.fall)
+local climbBox = createAnimInputRow("Climb ID", "ID dáng leo...", currentAnimPack.climb)
+packNameBox = createAnimInputRow("Tên Pack (Để Lưu)", "Ví dụ: Cute Anim...", "")
+
+local animQuickBar = Instance.new("Frame"); animQuickBar.Size = UDim2.new(1, -8, 0, 32); animQuickBar.BackgroundTransparency = 1; animQuickBar.LayoutOrder = nextAnimOrder(); animQuickBar.Parent = animScroll
+local cyclePackQuickBtn = Instance.new("TextButton"); cyclePackQuickBtn.Size = UDim2.new(0.56, -3, 1, 0); cyclePackQuickBtn.BackgroundColor3 = Color3.fromRGB(85, 65, 155); cyclePackQuickBtn.Text = "Chuyển bộ [V]"; cyclePackQuickBtn.TextColor3 = Color3.fromRGB(255, 255, 255); cyclePackQuickBtn.Font = Enum.Font.GothamBold; cyclePackQuickBtn.TextSize = 11; cyclePackQuickBtn.Parent = animQuickBar; Instance.new("UICorner", cyclePackQuickBtn).CornerRadius = UDim.new(0, 6)
+local stopAnimPackBtn = Instance.new("TextButton"); stopAnimPackBtn.Size = UDim2.new(0.44, -3, 1, 0); stopAnimPackBtn.Position = UDim2.new(0.56, 3, 0, 0); stopAnimPackBtn.BackgroundColor3 = Color3.fromRGB(175, 65, 55); stopAnimPackBtn.Text = "Tắt Anims [F2]"; stopAnimPackBtn.TextColor3 = Color3.fromRGB(255, 255, 255); stopAnimPackBtn.Font = Enum.Font.GothamBold; stopAnimPackBtn.TextSize = 11; stopAnimPackBtn.Parent = animQuickBar; Instance.new("UICorner", stopAnimPackBtn).CornerRadius = UDim.new(0, 6)
+
+local applyNowBtn = Instance.new("TextButton"); applyNowBtn.Size = UDim2.new(1, -8, 0, 34); applyNowBtn.BackgroundColor3 = Color3.fromRGB(0, 145, 215); applyNowBtn.Text = "Áp dụng ngay"; applyNowBtn.TextColor3 = Color3.fromRGB(255, 255, 255); applyNowBtn.Font = Enum.Font.GothamBold; applyNowBtn.TextSize = 12; applyNowBtn.LayoutOrder = nextAnimOrder(); applyNowBtn.Parent = animScroll; Instance.new("UICorner", applyNowBtn).CornerRadius = UDim.new(0, 6)
+local saveAnimPackBtn = Instance.new("TextButton"); saveAnimPackBtn.Size = UDim2.new(1, -8, 0, 34); saveAnimPackBtn.BackgroundColor3 = Color3.fromRGB(45, 145, 105); saveAnimPackBtn.Text = "💾 Lưu Pack Này Về Saved Anims"; saveAnimPackBtn.TextColor3 = Color3.fromRGB(255, 255, 255); saveAnimPackBtn.Font = Enum.Font.GothamBold; saveAnimPackBtn.TextSize = 12; saveAnimPackBtn.LayoutOrder = nextAnimOrder(); saveAnimPackBtn.Parent = animScroll; Instance.new("UICorner", saveAnimPackBtn).CornerRadius = UDim.new(0, 6)
+
+local savedAnimsContainer = Instance.new("Frame"); savedAnimsContainer.Size = UDim2.new(1, -8, 0, 0); savedAnimsContainer.BackgroundTransparency = 1; savedAnimsContainer.LayoutOrder = nextAnimOrder(); savedAnimsContainer.Parent = animScroll
+local savedAnimsLayout = Instance.new("UIListLayout"); savedAnimsLayout.Padding = UDim.new(0, 4); savedAnimsLayout.SortOrder = Enum.SortOrder.LayoutOrder; savedAnimsLayout.Parent = savedAnimsContainer
+savedAnimsLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+	local h = savedAnimsLayout.AbsoluteContentSize.Y
+	savedAnimsContainer.Size = UDim2.new(1, -8, 0, h > 0 and (h + 4) or 0)
+end)
+
+
+-- ID Finder: liệt kê AnimationId đang phát trên các nhân vật mà client nhìn thấy.
+local finderCard = Instance.new("Frame"); finderCard.Size = UDim2.new(1, -8, 0, 150); finderCard.BackgroundColor3 = Color3.fromRGB(30,33,42); finderCard.BorderSizePixel = 0; finderCard.LayoutOrder = nextAnimOrder(); finderCard.Parent = animScroll; Instance.new("UICorner", finderCard).CornerRadius = UDim.new(0,7)
+local finderTitle = Instance.new("TextLabel"); finderTitle.Size = UDim2.new(0.4,0,0,24); finderTitle.Position = UDim2.new(0,8,0,4); finderTitle.BackgroundTransparency = 1; finderTitle.Text = "ID Finder"; finderTitle.TextColor3 = Color3.fromRGB(235,240,250); finderTitle.Font = Enum.Font.GothamBold; finderTitle.TextSize = 13; finderTitle.TextXAlignment = Enum.TextXAlignment.Left; finderTitle.Parent = finderCard
+local finderScanBtn = Instance.new("TextButton"); finderScanBtn.Size = UDim2.new(0.5,-8,0,24); finderScanBtn.Position = UDim2.new(0.5,0,0,4); finderScanBtn.BackgroundColor3 = Color3.fromRGB(25,145,110); finderScanBtn.Text = "Quét ID"; finderScanBtn.TextColor3 = Color3.new(1,1,1); finderScanBtn.Font = Enum.Font.GothamBold; finderScanBtn.TextSize = 10; finderScanBtn.Parent = finderCard; Instance.new("UICorner", finderScanBtn).CornerRadius = UDim.new(0,5)
+local finderOutput = Instance.new("TextBox"); finderOutput.Size = UDim2.new(1,-12,0,108); finderOutput.Position = UDim2.new(0,6,0,34); finderOutput.BackgroundColor3 = Color3.fromRGB(18,20,27); finderOutput.TextColor3 = Color3.fromRGB(200,220,235); finderOutput.PlaceholderText = "Animation ID sẽ hiện ở đây"; finderOutput.Text = ""; finderOutput.ClearTextOnFocus = false; finderOutput.MultiLine = true; finderOutput.TextWrapped = false; finderOutput.TextXAlignment = Enum.TextXAlignment.Left; finderOutput.TextYAlignment = Enum.TextYAlignment.Top; finderOutput.Font = Enum.Font.Code; finderOutput.TextSize = 10; finderOutput.Parent = finderCard; Instance.new("UICorner", finderOutput).CornerRadius = UDim.new(0,5)
+local function scanAnimationIds()
+	local found, seen = {}, {}
+	for _, plr in ipairs(Players:GetPlayers()) do
+		local ch = plr.Character; local hum = ch and ch:FindFirstChildOfClass("Humanoid"); local animator = hum and hum:FindFirstChildOfClass("Animator")
+		if animator then
+			local ok, tracks = pcall(function() return animator:GetPlayingAnimationTracks() end)
+			if ok then for _, tr in ipairs(tracks) do
+				local anim = tr.Animation; local id = anim and normalizeAnimId(anim.AnimationId) or ""
+				if tr.IsPlaying and id ~= "" and not seen[id] then seen[id] = true; table.insert(found,id) end
+			end end
+		end
+	end
+	table.sort(found); finderOutput.Text = table.concat(found, "\n")
+end
+finderScanBtn.MouseButton1Click:Connect(scanAnimationIds)
+
+local extraIdleSlots = {}
+local rebuildExtraIdlesUI
+local function collectExtraIdleInputs(keepEmpty)
+	local ids, durs = {}, {}
+	for _, slot in ipairs(extraIdleSlots) do
+		local norm = normalizeAnimId(slot.idBox.Text)
+		local dur = normalizeDuration(slot.durBox.Text, DEFAULT_IDLE_DURATION)
+		if keepEmpty or norm ~= "" then table.insert(ids, norm); table.insert(durs, dur) end
+	end
+	return ids, durs
+end
+syncAnimInputsToPack = function()
+	local uiIds, uiDurs = collectExtraIdleInputs(true)
+	local cleanIds, cleanDurs = {}, {}
+	for i, id in ipairs(uiIds) do if id ~= "" then table.insert(cleanIds, id); table.insert(cleanDurs, uiDurs[i] or DEFAULT_IDLE_DURATION) end end
+	currentAnimPack = {
+		idle1 = normalizeAnimId(idle1Box.Text), idle2 = normalizeAnimId(idle2Box.Text),
+		idle1Duration = normalizeDuration(idle1DurBox.Text, DEFAULT_IDLE_DURATION), idle2Duration = normalizeDuration(idle2DurBox.Text, DEFAULT_IDLE_DURATION),
+		extraIdles = cleanIds, extraIdleDurations = cleanDurs,
+		walk = normalizeAnimId(walkBox.Text), run = normalizeAnimId(runBox.Text), jump = normalizeAnimId(jumpBox.Text), fall = normalizeAnimId(fallBox.Text), climb = normalizeAnimId(climbBox.Text),
+	}
+	persistActiveAnimPack()
+end
+rebuildExtraIdlesUI = function()
+	for _, ch in ipairs(extraIdlesContainer:GetChildren()) do if ch:IsA("Frame") then ch:Destroy() end end
+	extraIdleSlots = {}
+	local extras, durs = currentAnimPack.extraIdles or {}, currentAnimPack.extraIdleDurations or {}
+	for idx, rawId in ipairs(extras) do
+		local row = Instance.new("Frame"); row.Size = UDim2.new(1, 0, 0, 34); row.BackgroundColor3 = Color3.fromRGB(34, 34, 37); row.LayoutOrder = idx; row.Parent = extraIdlesContainer; Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+		local lbl = Instance.new("TextLabel"); lbl.Size = UDim2.new(0, 56, 1, 0); lbl.Position = UDim2.new(0, 8, 0, 0); lbl.BackgroundTransparency = 1; lbl.Text = "Idle " .. tostring(idx + 2); lbl.TextColor3 = Color3.fromRGB(210, 212, 220); lbl.Font = Enum.Font.Gotham; lbl.TextSize = 11; lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = row
+		local box = Instance.new("TextBox"); box.Size = UDim2.new(1, -150, 0, 24); box.Position = UDim2.new(0, 64, 0.5, -12); box.BackgroundColor3 = Color3.fromRGB(48, 48, 52); box.Text = rawId; box.TextColor3 = Color3.fromRGB(245, 245, 250); box.Font = Enum.Font.Gotham; box.TextSize = 10.5; box.ClearTextOnFocus = false; box.Parent = row; Instance.new("UICorner", box).CornerRadius = UDim.new(0, 5)
+		local durBox = Instance.new("TextBox"); durBox.Size = UDim2.new(0, 52, 0, 24); durBox.Position = UDim2.new(1, -82, 0.5, -12); durBox.BackgroundColor3 = Color3.fromRGB(40, 46, 58); durBox.Text = tostring(normalizeDuration(durs[idx], DEFAULT_IDLE_DURATION)); durBox.TextColor3 = Color3.fromRGB(120, 225, 255); durBox.Font = Enum.Font.GothamBold; durBox.TextSize = 10.5; durBox.ClearTextOnFocus = false; durBox.Parent = row; Instance.new("UICorner", durBox).CornerRadius = UDim.new(0, 5)
+		local slotObj = { idBox = box, durBox = durBox }
+		table.insert(extraIdleSlots, slotObj)
+		box.FocusLost:Connect(syncAnimInputsToPack)
+		durBox.FocusLost:Connect(function() durBox.Text = tostring(normalizeDuration(durBox.Text, DEFAULT_IDLE_DURATION)); syncAnimInputsToPack() end)
+		local delBtn = Instance.new("TextButton"); delBtn.Size = UDim2.new(0, 24, 0, 22); delBtn.Position = UDim2.new(1, -26, 0.5, -11); delBtn.BackgroundColor3 = Color3.fromRGB(165, 45, 55); delBtn.Text = "X"; delBtn.TextColor3 = Color3.fromRGB(255, 255, 255); delBtn.Font = Enum.Font.GothamBold; delBtn.TextSize = 10; delBtn.Parent = row; Instance.new("UICorner", delBtn).CornerRadius = UDim.new(0, 5)
+		delBtn.MouseButton1Click:Connect(function()
+			local ids, dursNow = collectExtraIdleInputs(true)
+			for i, s in ipairs(extraIdleSlots) do if s == slotObj then table.remove(ids, i); table.remove(dursNow, i); break end end
+			currentAnimPack.extraIdles = ids; currentAnimPack.extraIdleDurations = dursNow; persistActiveAnimPack(); rebuildExtraIdlesUI()
+		end)
+	end
+end
+syncPackToAnimInputs = function()
+	idle1Box.Text = currentAnimPack.idle1 or ""; idle2Box.Text = currentAnimPack.idle2 or ""
+	idle1DurBox.Text = tostring(normalizeDuration(currentAnimPack.idle1Duration, DEFAULT_IDLE_DURATION))
+	idle2DurBox.Text = tostring(normalizeDuration(currentAnimPack.idle2Duration, DEFAULT_IDLE_DURATION))
+	walkBox.Text = currentAnimPack.walk or ""; runBox.Text = currentAnimPack.run or ""; jumpBox.Text = currentAnimPack.jump or ""; fallBox.Text = currentAnimPack.fall or ""; climbBox.Text = currentAnimPack.climb or ""
+	rebuildExtraIdlesUI()
+end
+addIdleRowBtn.MouseButton1Click:Connect(function()
+	local ids, durs = collectExtraIdleInputs(true)
+	table.insert(ids, ""); table.insert(durs, DEFAULT_IDLE_DURATION)
+	currentAnimPack.extraIdles = ids; currentAnimPack.extraIdleDurations = durs; rebuildExtraIdlesUI()
+end)
+updateAnimBadge = function()
+	animStateBadge.Text = animChangerActive and "ĐANG BẬT" or "CHƯA BẬT"
+	animStateBadge.BackgroundColor3 = animChangerActive and Color3.fromRGB(30, 95, 65) or Color3.fromRGB(48, 52, 62)
+	animSlotBadge.Text = animChangerActive and activeIdleSlotLabel or "Idle -"
+end
+cyclePackQuickBtn.MouseButton1Click:Connect(cycleNextAnimPack)
+stopAnimPackBtn.MouseButton1Click:Connect(stopAnimChangerPack)
+applyNowBtn.MouseButton1Click:Connect(function()
+	syncAnimInputsToPack(); currentIdlePickIndex = 1; idleElapsedTimer = 0; animChangerActive = true; updateAnimBadge(); startAnimChangerLoop(true)
+end)
+saveAnimPackBtn.MouseButton1Click:Connect(function()
+	syncAnimInputsToPack()
+	local n = tostring(packNameBox.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if n == "" then n = "Anim Pack #" .. (#savedAnimPacks + 1) end
+	table.insert(savedAnimPacks, 1, { name = n, pack = normalizeAnimPack(currentAnimPack), hotkey = nil })
+	persistAnimPacks(); rebuildSavedAnimsUI(); packNameBox.Text = ""
+end)
+rebuildSavedAnimsUI = function()
+	for _, ch in ipairs(savedAnimsContainer:GetChildren()) do if ch:IsA("Frame") then ch:Destroy() end end
+	for idx, item in ipairs(savedAnimPacks) do
+		local row = Instance.new("Frame"); row.Size = UDim2.new(1, 0, 0, 28); row.BackgroundColor3 = Color3.fromRGB(34, 36, 44); row.LayoutOrder = idx; row.Parent = savedAnimsContainer; Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+		local loadBtn = Instance.new("TextButton"); loadBtn.Size = UDim2.new(1, -92, 1, 0); loadBtn.Position = UDim2.new(0, 6, 0, 0); loadBtn.BackgroundTransparency = 1; loadBtn.Text = "▶ " .. tostring(item.name or ("Pack #" .. idx)); loadBtn.TextColor3 = Color3.fromRGB(235, 240, 250); loadBtn.Font = Enum.Font.GothamSemibold; loadBtn.TextSize = 11; loadBtn.TextXAlignment = Enum.TextXAlignment.Left; loadBtn.Parent = row
+		local keyBtn = Instance.new("TextButton"); keyBtn.Size = UDim2.new(0, 52, 0, 20); keyBtn.Position = UDim2.new(1, -82, 0.5, -10); keyBtn.BackgroundColor3 = Color3.fromRGB(45, 55, 75); keyBtn.Text = item.hotkey or "Phím"; keyBtn.TextColor3 = Color3.fromRGB(130, 220, 255); keyBtn.Font = Enum.Font.GothamBold; keyBtn.TextSize = 9; keyBtn.Parent = row; Instance.new("UICorner", keyBtn).CornerRadius = UDim.new(0, 5)
+		keyBtn.MouseButton1Click:Connect(function() listeningItemTarget = { kind = "anim", index = idx }; keyBtn.Text = "Nhấn..." end)
+		local delBtn = Instance.new("TextButton"); delBtn.Size = UDim2.new(0, 24, 0, 20); delBtn.Position = UDim2.new(1, -26, 0.5, -10); delBtn.BackgroundColor3 = Color3.fromRGB(165, 45, 55); delBtn.Text = "X"; delBtn.TextColor3 = Color3.fromRGB(255, 255, 255); delBtn.Font = Enum.Font.GothamBold; delBtn.TextSize = 10; delBtn.Parent = row; Instance.new("UICorner", delBtn).CornerRadius = UDim.new(0, 5)
+		loadBtn.MouseButton1Click:Connect(function() activateAnimPack(item.pack, item.name, true) end)
+		delBtn.MouseButton1Click:Connect(function() table.remove(savedAnimPacks, idx); persistAnimPacks(); rebuildSavedAnimsUI() end)
+	end
+end
+
+-- TAB 5: SYNC & NHẢY ĐÔI
+local syncTabFrame = Instance.new("Frame"); syncTabFrame.Size = UDim2.new(1, 0, 1, -52); syncTabFrame.Position = UDim2.new(0, 0, 0, 52); syncTabFrame.BackgroundTransparency = 1; syncTabFrame.Visible = false; syncTabFrame.Parent = contentFrame
+local syncStatusBar = Instance.new("Frame"); syncStatusBar.Size = UDim2.new(1, -16, 0, 28); syncStatusBar.Position = UDim2.new(0, 8, 0, 0); syncStatusBar.BackgroundColor3 = Color3.fromRGB(28, 34, 46); syncStatusBar.Parent = syncTabFrame; Instance.new("UICorner", syncStatusBar).CornerRadius = UDim.new(0, 6)
+local syncStatusLbl = Instance.new("TextLabel"); syncStatusLbl.Size = UDim2.new(1, -68, 1, 0); syncStatusLbl.Position = UDim2.new(0, 8, 0, 0); syncStatusLbl.BackgroundTransparency = 1; syncStatusLbl.Text = "Sync: CHƯA CHỌN | Click: TẮT"; syncStatusLbl.TextColor3 = Color3.fromRGB(165, 215, 255); syncStatusLbl.Font = Enum.Font.GothamBold; syncStatusLbl.TextSize = 10; syncStatusLbl.TextXAlignment = Enum.TextXAlignment.Left; syncStatusLbl.Parent = syncStatusBar
+local stopSyncBtn = Instance.new("TextButton"); stopSyncBtn.Size = UDim2.new(0, 54, 0, 20); stopSyncBtn.Position = UDim2.new(1, -58, 0.5, -10); stopSyncBtn.BackgroundColor3 = Color3.fromRGB(175, 58, 55); stopSyncBtn.Text = "Dừng"; stopSyncBtn.TextColor3 = Color3.fromRGB(255, 255, 255); stopSyncBtn.Font = Enum.Font.GothamBold; stopSyncBtn.TextSize = 10; stopSyncBtn.Parent = syncStatusBar; Instance.new("UICorner", stopSyncBtn).CornerRadius = UDim.new(0, 5)
+
+local syncTopBtns = Instance.new("Frame"); syncTopBtns.Size = UDim2.new(1, -16, 0, 26); syncTopBtns.Position = UDim2.new(0, 8, 0, 32); syncTopBtns.BackgroundTransparency = 1; syncTopBtns.Parent = syncTabFrame
+local clickSyncToggleBtn = Instance.new("TextButton"); clickSyncToggleBtn.Size = UDim2.new(0.46, -2, 1, 0); clickSyncToggleBtn.BackgroundColor3 = Color3.fromRGB(52, 58, 72); clickSyncToggleBtn.Text = "Click Sync: TẮT"; clickSyncToggleBtn.TextColor3 = Color3.fromRGB(235, 240, 250); clickSyncToggleBtn.Font = Enum.Font.GothamBold; clickSyncToggleBtn.TextSize = 10; clickSyncToggleBtn.Parent = syncTopBtns; Instance.new("UICorner", clickSyncToggleBtn).CornerRadius = UDim.new(0, 6)
+local duoFollowToggleBtn = Instance.new("TextButton"); duoFollowToggleBtn.Size = UDim2.new(0.32, -2, 1, 0); duoFollowToggleBtn.Position = UDim2.new(0.46, 2, 0, 0); duoFollowToggleBtn.BackgroundColor3 = Color3.fromRGB(32, 128, 95); duoFollowToggleBtn.Text = "Bám vị trí: BẬT"; duoFollowToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255); duoFollowToggleBtn.Font = Enum.Font.GothamBold; duoFollowToggleBtn.TextSize = 9.5; duoFollowToggleBtn.Parent = syncTopBtns; Instance.new("UICorner", duoFollowToggleBtn).CornerRadius = UDim.new(0, 6)
+local refreshPlayersBtn = Instance.new("TextButton"); refreshPlayersBtn.Size = UDim2.new(0.22, -2, 1, 0); refreshPlayersBtn.Position = UDim2.new(0.78, 4, 0, 0); refreshPlayersBtn.BackgroundColor3 = Color3.fromRGB(45, 95, 175); refreshPlayersBtn.Text = "Làm mới"; refreshPlayersBtn.TextColor3 = Color3.fromRGB(255, 255, 255); refreshPlayersBtn.Font = Enum.Font.GothamBold; refreshPlayersBtn.TextSize = 9.5; refreshPlayersBtn.Parent = syncTopBtns; Instance.new("UICorner", refreshPlayersBtn).CornerRadius = UDim.new(0, 6)
+
+local duoBox = Instance.new("Frame"); duoBox.Size = UDim2.new(1, -16, 0, 154); duoBox.Position = UDim2.new(0, 8, 0, 64); duoBox.BackgroundColor3 = Color3.fromRGB(25, 29, 39); duoBox.Parent = syncTabFrame; Instance.new("UICorner", duoBox).CornerRadius = UDim.new(0, 7)
+local duoNameBox = Instance.new("TextBox"); duoNameBox.Size = UDim2.new(0.68, -6, 0, 22); duoNameBox.Position = UDim2.new(0, 6, 0, 6); duoNameBox.BackgroundColor3 = Color3.fromRGB(16, 18, 24); duoNameBox.Text = duoConfig.name; duoNameBox.TextColor3 = Color3.fromRGB(255, 255, 255); duoNameBox.Font = Enum.Font.Gotham; duoNameBox.TextSize = 10.5; duoNameBox.ClearTextOnFocus = false; duoNameBox.Parent = duoBox; Instance.new("UICorner", duoNameBox).CornerRadius = UDim.new(0, 5)
+local duoSaveBtn = Instance.new("TextButton"); duoSaveBtn.Size = UDim2.new(0.32, -8, 0, 22); duoSaveBtn.Position = UDim2.new(0.68, 2, 0, 6); duoSaveBtn.BackgroundColor3 = Color3.fromRGB(0, 145, 210); duoSaveBtn.Text = "Lưu cặp đôi"; duoSaveBtn.TextColor3 = Color3.fromRGB(255, 255, 255); duoSaveBtn.Font = Enum.Font.GothamBold; duoSaveBtn.TextSize = 10; duoSaveBtn.Parent = duoBox; Instance.new("UICorner", duoSaveBtn).CornerRadius = UDim.new(0, 5)
+local duoLeftIdBox = Instance.new("TextBox"); duoLeftIdBox.Size = UDim2.new(0.5, -9, 0, 24); duoLeftIdBox.Position = UDim2.new(0, 6, 0, 32); duoLeftIdBox.BackgroundColor3 = Color3.fromRGB(16, 18, 24); duoLeftIdBox.Text = duoConfig.leftId; duoLeftIdBox.PlaceholderText = "ID Trái (vd: WYW Trái)"; duoLeftIdBox.TextColor3 = Color3.fromRGB(150, 225, 255); duoLeftIdBox.Font = Enum.Font.Gotham; duoLeftIdBox.TextSize = 10; duoLeftIdBox.ClearTextOnFocus = false; duoLeftIdBox.Parent = duoBox; Instance.new("UICorner", duoLeftIdBox).CornerRadius = UDim.new(0, 5)
+local duoRightIdBox = Instance.new("TextBox"); duoRightIdBox.Size = UDim2.new(0.5, -9, 0, 24); duoRightIdBox.Position = UDim2.new(0.5, 3, 0, 32); duoRightIdBox.BackgroundColor3 = Color3.fromRGB(16, 18, 24); duoRightIdBox.Text = duoConfig.rightId; duoRightIdBox.PlaceholderText = "ID Phải (vd: WYW Phải)"; duoRightIdBox.TextColor3 = Color3.fromRGB(255, 195, 150); duoRightIdBox.Font = Enum.Font.Gotham; duoRightIdBox.TextSize = 10; duoRightIdBox.ClearTextOnFocus = false; duoRightIdBox.Parent = duoBox; Instance.new("UICorner", duoRightIdBox).CornerRadius = UDim.new(0, 5)
+local offXBox = Instance.new("TextBox"); offXBox.Size = UDim2.new(0, 42, 0, 22); offXBox.Position = UDim2.new(0, 6, 0, 62); offXBox.BackgroundColor3 = Color3.fromRGB(16, 18, 24); offXBox.Text = tostring(duoConfig.offsetX); offXBox.TextColor3 = Color3.fromRGB(255, 255, 255); offXBox.Font = Enum.Font.GothamBold; offXBox.TextSize = 10; offXBox.ClearTextOnFocus = false; offXBox.Parent = duoBox; Instance.new("UICorner", offXBox).CornerRadius = UDim.new(0, 5)
+local offYBox = Instance.new("TextBox"); offYBox.Size = UDim2.new(0, 42, 0, 22); offYBox.Position = UDim2.new(0, 54, 0, 62); offYBox.BackgroundColor3 = Color3.fromRGB(16, 18, 24); offYBox.Text = tostring(duoConfig.offsetY or 0); offYBox.PlaceholderText = "Lên/xuống"; offYBox.TextColor3 = Color3.fromRGB(255,255,255); offYBox.Font = Enum.Font.GothamBold; offYBox.TextSize = 9; offYBox.ClearTextOnFocus = false; offYBox.Parent = duoBox; Instance.new("UICorner", offYBox).CornerRadius = UDim.new(0,5)
+local offZBox = Instance.new("TextBox"); offZBox.Size = UDim2.new(0, 42, 0, 22); offZBox.Position = UDim2.new(0, 102, 0, 62); offZBox.BackgroundColor3 = Color3.fromRGB(16, 18, 24); offZBox.Text = tostring(duoConfig.offsetZ); offZBox.TextColor3 = Color3.fromRGB(255, 255, 255); offZBox.Font = Enum.Font.GothamBold; offZBox.TextSize = 10; offZBox.ClearTextOnFocus = false; offZBox.Parent = duoBox; Instance.new("UICorner", offZBox).CornerRadius = UDim.new(0, 5)
+local yawBox = Instance.new("TextBox"); yawBox.Size = UDim2.new(0, 42, 0, 22); yawBox.Position = UDim2.new(0, 150, 0, 62); yawBox.BackgroundColor3 = Color3.fromRGB(16, 18, 24); yawBox.Text = tostring(duoConfig.yawDeg); yawBox.TextColor3 = Color3.fromRGB(255, 255, 255); yawBox.Font = Enum.Font.GothamBold; yawBox.TextSize = 10; yawBox.ClearTextOnFocus = false; yawBox.Parent = duoBox; Instance.new("UICorner", yawBox).CornerRadius = UDim.new(0, 5)
+local pitchBox = Instance.new("TextBox"); pitchBox.Size = UDim2.new(0, 42, 0, 22); pitchBox.Position = UDim2.new(0, 198, 0, 62); pitchBox.BackgroundColor3 = Color3.fromRGB(16,18,24); pitchBox.Text = tostring(duoConfig.pitchDeg or 0); pitchBox.PlaceholderText = "Nghiêng"; pitchBox.TextColor3 = Color3.fromRGB(255,255,255); pitchBox.Font = Enum.Font.GothamBold; pitchBox.TextSize = 9; pitchBox.ClearTextOnFocus = false; pitchBox.Parent = duoBox; Instance.new("UICorner", pitchBox).CornerRadius = UDim.new(0,5)
+local roleBtn = Instance.new("TextButton"); roleBtn.Size = UDim2.new(0, 96, 0, 22); roleBtn.Position = UDim2.new(1, -102, 0, 62); roleBtn.BackgroundColor3 = Color3.fromRGB(68, 56, 118); roleBtn.Text = "Vai: Tự động"; roleBtn.TextColor3 = Color3.fromRGB(255, 255, 255); roleBtn.Font = Enum.Font.GothamBold; roleBtn.TextSize = 9.5; roleBtn.Parent = duoBox; Instance.new("UICorner", roleBtn).CornerRadius = UDim.new(0, 5)
+faceToggleBtn = Instance.new("TextButton"); faceToggleBtn.Size = UDim2.new(0, 150, 0, 22); faceToggleBtn.Position = UDim2.new(0, 6, 0, 90); faceToggleBtn.BackgroundColor3 = Color3.fromRGB(35,125,95); faceToggleBtn.Text = "Đối diện nhau: BẬT"; faceToggleBtn.TextColor3 = Color3.fromRGB(255,255,255); faceToggleBtn.Font = Enum.Font.GothamBold; faceToggleBtn.TextSize = 9.5; faceToggleBtn.Parent = duoBox; Instance.new("UICorner", faceToggleBtn).CornerRadius = UDim.new(0,5)
+local savedDuoScroll = Instance.new("ScrollingFrame"); savedDuoScroll.Size = UDim2.new(1, -12, 0, 32); savedDuoScroll.Position = UDim2.new(0, 6, 0, 118); savedDuoScroll.BackgroundColor3 = Color3.fromRGB(18, 21, 29); savedDuoScroll.ScrollBarThickness = 3; savedDuoScroll.ScrollingDirection = Enum.ScrollingDirection.X; savedDuoScroll.CanvasSize = UDim2.new(0, 0, 0, 0); savedDuoScroll.Parent = duoBox; Instance.new("UICorner", savedDuoScroll).CornerRadius = UDim.new(0, 5)
+local savedDuoLayout = Instance.new("UIListLayout"); savedDuoLayout.FillDirection = Enum.FillDirection.Horizontal; savedDuoLayout.Padding = UDim.new(0, 4); savedDuoLayout.VerticalAlignment = Enum.VerticalAlignment.Center; savedDuoLayout.Parent = savedDuoScroll
+savedDuoLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function() savedDuoScroll.CanvasSize = UDim2.new(0, savedDuoLayout.AbsoluteContentSize.X + 8, 0, 0) end)
+
+local playerListScroll = Instance.new("ScrollingFrame"); playerListScroll.Size = UDim2.new(1, -16, 0, 208); playerListScroll.Position = UDim2.new(0, 8, 0, 228); playerListScroll.BackgroundColor3 = Color3.fromRGB(23, 26, 35); playerListScroll.BorderSizePixel = 0; playerListScroll.ScrollBarThickness = 4; playerListScroll.CanvasSize = UDim2.new(0, 0, 0, 0); playerListScroll.Parent = syncTabFrame; Instance.new("UICorner", playerListScroll).CornerRadius = UDim.new(0, 7)
+local playerListLayout = Instance.new("UIListLayout"); playerListLayout.Padding = UDim.new(0, 5); playerListLayout.SortOrder = Enum.SortOrder.LayoutOrder; playerListLayout.Parent = playerListScroll
+playerListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function() playerListScroll.CanvasSize = UDim2.new(0, 0, 0, playerListLayout.AbsoluteContentSize.Y + 8) end)
+
+syncDuoInputsToConfig = function()
+	duoConfig.name = tostring(duoNameBox.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if duoConfig.name == "" then duoConfig.name = "Cặp đôi" end
+	duoConfig.leftId = normalizeAnimId(duoLeftIdBox.Text); duoConfig.rightId = normalizeAnimId(duoRightIdBox.Text)
+	duoConfig.offsetX = tonumber(offXBox.Text) or 2.6; duoConfig.offsetY = tonumber(offYBox.Text) or 0; duoConfig.offsetZ = tonumber(offZBox.Text) or 0; duoConfig.yawDeg = tonumber(yawBox.Text) or 0; duoConfig.pitchDeg = tonumber(pitchBox.Text) or 0
+end
+rebuildSavedDuoUI = function()
+	for _, ch in ipairs(savedDuoScroll:GetChildren()) do if ch:IsA("TextButton") then ch:Destroy() end end
+	for idx, item in ipairs(savedDuoPairs) do
+		local chip = Instance.new("TextButton"); chip.Size = UDim2.new(0, 108, 0, 24); chip.BackgroundColor3 = Color3.fromRGB(45, 58, 86); chip.Text = tostring(item.name or ("Cặp #" .. idx)); chip.TextColor3 = Color3.fromRGB(235, 245, 255); chip.Font = Enum.Font.GothamBold; chip.TextSize = 9.5; chip.LayoutOrder = idx; chip.Parent = savedDuoScroll; Instance.new("UICorner", chip).CornerRadius = UDim.new(0, 5)
+		chip.MouseButton1Click:Connect(function()
+			duoConfig.name = item.name or "Cặp đôi"; duoConfig.leftId = item.leftId or ""; duoConfig.rightId = item.rightId or ""
+			duoConfig.offsetX = tonumber(item.offsetX) or 2.6; duoConfig.offsetY = tonumber(item.offsetY) or 0; duoConfig.offsetZ = tonumber(item.offsetZ) or 0; duoConfig.yawDeg = tonumber(item.yawDeg) or 0; duoConfig.pitchDeg = tonumber(item.pitchDeg) or 0
+			faceEachOther = item.faceEachOther ~= false
+			faceToggleBtn.Text = "Đối diện nhau: " .. (faceEachOther and "BẬT" or "TẮT")
+			duoNameBox.Text = duoConfig.name; duoLeftIdBox.Text = duoConfig.leftId; duoRightIdBox.Text = duoConfig.rightId
+			offXBox.Text = tostring(duoConfig.offsetX); offYBox.Text = tostring(duoConfig.offsetY); offZBox.Text = tostring(duoConfig.offsetZ); yawBox.Text = tostring(duoConfig.yawDeg); pitchBox.Text = tostring(duoConfig.pitchDeg)
+		end)
+		chip.MouseButton2Click:Connect(function() table.remove(savedDuoPairs, idx); persistDuoPairs(); rebuildSavedDuoUI() end)
+	end
+end
+local function getPlayerThumbAsync(userId, imgLabel)
+	if thumbCache[userId] then imgLabel.Image = thumbCache[userId]; return end
+	task.spawn(function()
+		local ok, content = pcall(function() return Players:GetUserThumbnailAsync(userId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100) end)
+		if ok and content and imgLabel and imgLabel.Parent then thumbCache[userId] = content; imgLabel.Image = content end
+	end)
+end
+rebuildPlayerListUI = function()
+	for _, ch in ipairs(playerListScroll:GetChildren()) do if ch:IsA("Frame") then ch:Destroy() end end
+	local order = 0
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= player then
+			order += 1
+			local row = Instance.new("Frame"); row.Size = UDim2.new(1, -8, 0, 48); row.BackgroundColor3 = (syncTargetPlayer == plr) and Color3.fromRGB(35, 65, 62) or Color3.fromRGB(32, 36, 48); row.LayoutOrder = order; row.Parent = playerListScroll; Instance.new("UICorner", row).CornerRadius = UDim.new(0, 7)
+			local avatar = Instance.new("ImageLabel"); avatar.Size = UDim2.new(0, 38, 0, 38); avatar.Position = UDim2.new(0, 5, 0.5, -19); avatar.BackgroundColor3 = Color3.fromRGB(20, 22, 28); avatar.Parent = row; Instance.new("UICorner", avatar).CornerRadius = UDim.new(1, 0)
+			getPlayerThumbAsync(plr.UserId, avatar)
+			local dName = Instance.new("TextLabel"); dName.Size = UDim2.new(1, -162, 0, 18); dName.Position = UDim2.new(0, 50, 0, 7); dName.BackgroundTransparency = 1; dName.Text = plr.DisplayName; dName.TextColor3 = Color3.fromRGB(245, 248, 255); dName.Font = Enum.Font.GothamBold; dName.TextSize = 11.5; dName.TextXAlignment = Enum.TextXAlignment.Left; dName.Parent = row
+			local uName = Instance.new("TextLabel"); uName.Size = UDim2.new(1, -162, 0, 16); uName.Position = UDim2.new(0, 50, 0, 24); uName.BackgroundTransparency = 1; uName.Text = "@" .. plr.Name; uName.TextColor3 = Color3.fromRGB(160, 175, 200); uName.Font = Enum.Font.Gotham; uName.TextSize = 10; uName.TextXAlignment = Enum.TextXAlignment.Left; uName.Parent = row
+			local syncBtn = Instance.new("TextButton"); syncBtn.Size = UDim2.new(0, 50, 0, 26); syncBtn.Position = UDim2.new(1, -108, 0.5, -13); syncBtn.BackgroundColor3 = Color3.fromRGB(38, 122, 215); syncBtn.Text = "Sync"; syncBtn.TextColor3 = Color3.fromRGB(255, 255, 255); syncBtn.Font = Enum.Font.GothamBold; syncBtn.TextSize = 10; syncBtn.Parent = row; Instance.new("UICorner", syncBtn).CornerRadius = UDim.new(0, 6)
+			local duoBtn = Instance.new("TextButton"); duoBtn.Size = UDim2.new(0, 50, 0, 26); duoBtn.Position = UDim2.new(1, -54, 0.5, -13); duoBtn.BackgroundColor3 = Color3.fromRGB(155, 78, 215); duoBtn.Text = "Đôi"; duoBtn.TextColor3 = Color3.fromRGB(255, 255, 255); duoBtn.Font = Enum.Font.GothamBold; duoBtn.TextSize = 10; duoBtn.Parent = row; Instance.new("UICorner", duoBtn).CornerRadius = UDim.new(0, 6)
+			syncBtn.MouseButton1Click:Connect(function() startSyncWithPlayer(plr, "copy"); rebuildPlayerListUI() end)
+			duoBtn.MouseButton1Click:Connect(function() syncDuoInputsToConfig(); startSyncWithPlayer(plr, "duo"); rebuildPlayerListUI() end)
+		end
+	end
+end
+updateSyncStatusUI = function()
+	local targetTxt = syncTargetPlayer and (syncTargetPlayer.DisplayName .. " [" .. (syncMode == "duo" and "ĐÔI" or "SYNC") .. "]") or "CHƯA CHỌN"
+	syncStatusLbl.Text = "Sync: " .. targetTxt .. " | Click: " .. (clickSyncEnabled and "BẬT" or "TẮT")
+	clickSyncToggleBtn.Text = "Click Sync: " .. (clickSyncEnabled and "BẬT" or "TẮT")
+	clickSyncToggleBtn.BackgroundColor3 = clickSyncEnabled and Color3.fromRGB(0, 155, 230) or Color3.fromRGB(52, 58, 72)
+	duoFollowToggleBtn.Text = "Bám vị trí: " .. (duoFollowPosition and "BẬT" or "TẮT")
+	duoFollowToggleBtn.BackgroundColor3 = duoFollowPosition and Color3.fromRGB(32, 128, 95) or Color3.fromRGB(68, 72, 85)
+end
+clickSyncToggleBtn.MouseButton1Click:Connect(function() clickSyncEnabled = not clickSyncEnabled; updateSyncStatusUI() end)
+duoFollowToggleBtn.MouseButton1Click:Connect(function() duoFollowPosition = not duoFollowPosition; updateSyncStatusUI() end)
+stopSyncBtn.MouseButton1Click:Connect(function() stopSyncTarget(); rebuildPlayerListUI() end)
+refreshPlayersBtn.MouseButton1Click:Connect(rebuildPlayerListUI)
+roleBtn.MouseButton1Click:Connect(function()
+	if duoMyRole == "auto" then duoMyRole = "left"; roleBtn.Text = "Vai: Trái"
+	elseif duoMyRole == "left" then duoMyRole = "right"; roleBtn.Text = "Vai: Phải"
+	else duoMyRole = "auto"; roleBtn.Text = "Vai: Tự động" end
+end)
+duoSaveBtn.MouseButton1Click:Connect(function()
+	syncDuoInputsToConfig()
+	table.insert(savedDuoPairs, 1, { name = duoConfig.name, leftId = duoConfig.leftId, rightId = duoConfig.rightId, offsetX = duoConfig.offsetX, offsetY = duoConfig.offsetY, offsetZ = duoConfig.offsetZ, yawDeg = duoConfig.yawDeg, pitchDeg = duoConfig.pitchDeg, faceEachOther = faceEachOther })
+	persistDuoPairs(); rebuildSavedDuoUI()
+end)
+for _, b in ipairs({ duoNameBox, duoLeftIdBox, duoRightIdBox, offXBox, offYBox, offZBox, yawBox, pitchBox }) do b.FocusLost:Connect(syncDuoInputsToConfig) end
+faceToggleBtn.MouseButton1Click:Connect(function()
+	faceEachOther = not faceEachOther
+	faceToggleBtn.Text = "Đối diện nhau: " .. (faceEachOther and "BẬT" or "TẮT")
+	faceToggleBtn.BackgroundColor3 = faceEachOther and Color3.fromRGB(35,125,95) or Color3.fromRGB(65,70,82)
+end)
+mouse.Button1Down:Connect(function()
+	if not clickSyncEnabled or UserInputService:GetFocusedTextBox() then return end
+	local tPart = mouse.Target
+	if not tPart then return end
+	local model = tPart:FindFirstAncestorOfClass("Model")
+	local targetPlayer = model and Players:GetPlayerFromCharacter(model)
+	if targetPlayer and targetPlayer ~= player then startSyncWithPlayer(targetPlayer, "copy"); rebuildPlayerListUI() end
+end)
+Players.PlayerAdded:Connect(function() if syncTabFrame.Visible then rebuildPlayerListUI() end end)
+Players.PlayerRemoving:Connect(function(plr) if syncTargetPlayer == plr then stopSyncTarget() end; if syncTabFrame.Visible then task.defer(rebuildPlayerListUI) end end)
+
+-- TAB 4: PHÍM
+local keysTabFrame = Instance.new("Frame"); keysTabFrame.Size = UDim2.new(1, 0, 1, -52); keysTabFrame.Position = UDim2.new(0, 0, 0, 52); keysTabFrame.BackgroundTransparency = 1; keysTabFrame.Visible = false; keysTabFrame.Parent = contentFrame
+local keyScroll = Instance.new("ScrollingFrame"); keyScroll.Size = UDim2.new(1, -16, 1, -12); keyScroll.Position = UDim2.new(0, 8, 0, 6); keyScroll.BackgroundColor3 = Color3.fromRGB(23, 26, 35); keyScroll.ScrollBarThickness = 4; keyScroll.CanvasSize = UDim2.new(0, 0, 0, 0); keyScroll.Parent = keysTabFrame; Instance.new("UICorner", keyScroll).CornerRadius = UDim.new(0, 7)
+local keyListLayout = Instance.new("UIListLayout"); keyListLayout.Padding = UDim.new(0, 5); keyListLayout.SortOrder = Enum.SortOrder.LayoutOrder; keyListLayout.Parent = keyScroll
+keyListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function() keyScroll.CanvasSize = UDim2.new(0, 0, 0, keyListLayout.AbsoluteContentSize.Y + 8) end)
+
+local bindDefinitions = {
+	{ action = "toggleFly", label = "Bật / Tắt bay" }, { action = "toggleHover", label = "Neo độ cao" },
+	{ action = "cycleStand", label = "Đổi kiểu đứng 1 / 2" }, { action = "standPoseFromFlight", label = "Bay dáng đứng X" },
+	{ action = "cycleEmote", label = "Chuyển emote" }, { action = "pauseEmote", label = "Dừng/Chạy emote" },
+	{ action = "stopEmotes", label = "Tắt emote" }, { action = "cycleAnimPack", label = "Chuyển bộ Anim" },
+	{ action = "stopAnimPack", label = "Tắt bộ Anim" }, { action = "toggleGui", label = "Ẩn/Hiện GUI" },
+}
+local bindButtons = {}
+local function refreshKeybindButtons()
+	for action, btn in pairs(bindButtons) do
+		btn.Text = (listeningAction == action) and "Nhấn..." or tostring(keybinds[action] or DEFAULT_KEYBINDS[action])
+	end
+end
+for idx, def in ipairs(bindDefinitions) do
+	local kRow = Instance.new("Frame"); kRow.Size = UDim2.new(1, -8, 0, 32); kRow.BackgroundColor3 = Color3.fromRGB(32, 37, 50); kRow.LayoutOrder = idx; kRow.Parent = keyScroll; Instance.new("UICorner", kRow).CornerRadius = UDim.new(0, 6)
+	local nameLbl = Instance.new("TextLabel"); nameLbl.Size = UDim2.new(1, -118, 1, 0); nameLbl.Position = UDim2.new(0, 8, 0, 0); nameLbl.BackgroundTransparency = 1; nameLbl.Text = def.label; nameLbl.TextColor3 = Color3.fromRGB(235, 240, 250); nameLbl.Font = Enum.Font.GothamSemibold; nameLbl.TextSize = 11; nameLbl.TextXAlignment = Enum.TextXAlignment.Left; nameLbl.Parent = kRow
+	local keyBtn = Instance.new("TextButton"); keyBtn.Size = UDim2.new(0, 102, 0, 24); keyBtn.Position = UDim2.new(1, -108, 0.5, -12); keyBtn.BackgroundColor3 = Color3.fromRGB(45, 55, 75); keyBtn.Text = keybinds[def.action]; keyBtn.TextColor3 = Color3.fromRGB(95, 225, 255); keyBtn.Font = Enum.Font.GothamBold; keyBtn.TextSize = 11; keyBtn.Parent = kRow; Instance.new("UICorner", keyBtn).CornerRadius = UDim.new(0, 5)
+	bindButtons[def.action] = keyBtn
+	keyBtn.MouseButton1Click:Connect(function() listeningAction = def.action; refreshKeybindButtons() end)
+end
+
+-- Chuyển tab
+local tabFrames = { [1] = mainTabFrame, [2] = emoteTabFrame, [3] = animTabFrame, [4] = keysTabFrame, [5] = syncTabFrame }
+local function switchTab(tabIndex)
+	for idx, frame in pairs(tabFrames) do
+		frame.Visible = (idx == tabIndex)
+		local btn = tabButtons[idx]
+		if btn then btn.BackgroundColor3 = (idx == tabIndex) and Color3.fromRGB(0, 150, 230) or Color3.fromRGB(36, 42, 56) end
+	end
+	if tabIndex == 5 then rebuildPlayerListUI(); rebuildSavedDuoUI() end
+end
+for idx, btn in pairs(tabButtons) do btn.MouseButton1Click:Connect(function() switchTab(idx) end) end
+
+-- Bay & Emote UI sync
+local function updateStatusText()
+	statusLabel.Text = string.format("[%s] Bay: %s | [%s] Neo: %s | %s %d (%d)", keybinds.toggleFly, isFlying and "BẬT" or "TẮT", keybinds.toggleHover, (isFlying and isHovering) and "BẬT" or "TẮT", isStandMode and "Đứng" or "Kiểu", isStandMode and activeStandIndex or activeStyleIndex, getActiveSpeed())
+end
+rebuildEmoteListUI = function()
+	emoteInfoLbl.Text = string.format("DANH SÁCH EMOTE (%d):", #emoteList)
+	for _, ch in ipairs(emoteScroll:GetChildren()) do if ch:IsA("Frame") then ch:Destroy() end end
+	for idx, item in ipairs(emoteList) do
+		local row = Instance.new("Frame"); row.Size = UDim2.new(1, -8, 0, 28); row.BackgroundColor3 = (idx == activeEmoteIndex) and Color3.fromRGB(35, 65, 58) or Color3.fromRGB(32, 37, 50); row.LayoutOrder = idx; row.Parent = emoteScroll; Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+		local playBtn = Instance.new("TextButton"); playBtn.Size = UDim2.new(1, -92, 1, 0); playBtn.Position = UDim2.new(0, 6, 0, 0); playBtn.BackgroundTransparency = 1; playBtn.Text = tostring(idx) .. ". " .. tostring(item.name or ("Emote " .. idx)); playBtn.TextColor3 = Color3.fromRGB(235, 240, 250); playBtn.Font = Enum.Font.GothamSemibold; playBtn.TextSize = 11; playBtn.TextXAlignment = Enum.TextXAlignment.Left; playBtn.Parent = row
+		local keyBtn = Instance.new("TextButton"); keyBtn.Size = UDim2.new(0, 52, 0, 20); keyBtn.Position = UDim2.new(1, -82, 0.5, -10); keyBtn.BackgroundColor3 = Color3.fromRGB(45, 55, 75); keyBtn.Text = item.hotkey or "Phím"; keyBtn.TextColor3 = Color3.fromRGB(130, 220, 255); keyBtn.Font = Enum.Font.GothamBold; keyBtn.TextSize = 9; keyBtn.Parent = row; Instance.new("UICorner", keyBtn).CornerRadius = UDim.new(0, 5)
+		keyBtn.MouseButton1Click:Connect(function() listeningItemTarget = { kind = "emote", index = idx }; keyBtn.Text = "Nhấn..." end)
+		local delBtn = Instance.new("TextButton"); delBtn.Size = UDim2.new(0, 24, 0, 20); delBtn.Position = UDim2.new(1, -27, 0.5, -10); delBtn.BackgroundColor3 = Color3.fromRGB(165, 45, 55); delBtn.Text = "X"; delBtn.TextColor3 = Color3.fromRGB(255, 255, 255); delBtn.Font = Enum.Font.GothamBold; delBtn.TextSize = 10; delBtn.Parent = row; Instance.new("UICorner", delBtn).CornerRadius = UDim.new(0, 5)
+		playBtn.MouseButton1Click:Connect(function() playEmoteAtIndex(idx, true); rebuildEmoteListUI() end)
+		delBtn.MouseButton1Click:Connect(function() table.remove(emoteList, idx); persistEmotes(); rebuildEmoteListUI() end)
+	end
+end
+addEmoteBtn.MouseButton1Click:Connect(function()
+	local normId = normalizeAnimId(emoteIdInput.Text); if normId == "" then return end
+	local n = tostring(emoteNameInput.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if n == "" then n = "Emote #" .. (#emoteList + 1) end
+	table.insert(emoteList, { name = n, animId = normId, hotkey = nil }); persistEmotes(); emoteNameInput.Text = ""; emoteIdInput.Text = ""; rebuildEmoteListUI()
+end)
+nextEmoteBtn.MouseButton1Click:Connect(function() cycleNextEmote(); rebuildEmoteListUI() end)
+pauseEmoteBtn.MouseButton1Click:Connect(togglePauseEmote)
+stopEmotesBtn.MouseButton1Click:Connect(function() stopAllListEmotes(); rebuildEmoteListUI() end)
+clearAllEmotesBtn.MouseButton1Click:Connect(function() stopAllListEmotes(); emoteList = {}; persistEmotes(); rebuildEmoteListUI() end)
+
+local function syncInputsToStyles()
+	for i = 1, 3 do flightStyles[i].animId = normalizeAnimId(styleRows[i].idBox.Text); local s = tonumber(styleRows[i].speedBox.Text); if s and s > 0 then flightStyles[i].speed = math.clamp(s, 10, 500) end end
+	for i = 1, 2 do standStyles[i].animId = normalizeAnimId(standRows[i].idBox.Text); local s = tonumber(standRows[i].speedBox.Text); if s and s > 0 then standStyles[i].speed = math.clamp(s, 10, 500) end end
+	persistActiveConfig()
+end
+local function refreshStyleHighlight()
+	for i = 1, 3 do styleRows[i].selectBtn.BackgroundColor3 = ((not isStandMode) and i == activeStyleIndex) and Color3.fromRGB(0, 165, 245) or Color3.fromRGB(42, 48, 62) end
+	for i = 1, 2 do standRows[i].btn.BackgroundColor3 = (isStandMode and i == activeStandIndex) and Color3.fromRGB(165, 95, 255) or Color3.fromRGB(58, 48, 82) end
+end
+local startFlying, stopFlying
+local function selectFlightStyle(index)
+	index = math.clamp(tonumber(index) or 1, 1, 3); syncInputsToStyles(); useAirFloor = true; isStandMode = false; activeStyleIndex = index
+	if not isFlying then startFlying() else refreshStyleHighlight(); updateStatusText(); applyStyleAnimation(true) end
+end
+for i = 1, 3 do styleRows[i].selectBtn.MouseButton1Click:Connect(function() selectFlightStyle(i) end) end
+for i = 1, 2 do standRows[i].btn.MouseButton1Click:Connect(function() syncInputsToStyles(); isStandMode = true; activeStandIndex = i; refreshStyleHighlight(); updateStatusText(); if isFlying then applyStyleAnimation(true) end end) end
+
+local function rebuildPresetList()
+	for _, ch in ipairs(presetScroll:GetChildren()) do if ch:IsA("Frame") then ch:Destroy() end end
+	for idx, preset in ipairs(savedPresets) do
+		local item = Instance.new("Frame"); item.Size = UDim2.new(1, -8, 0, 26); item.BackgroundColor3 = Color3.fromRGB(34, 39, 52); item.LayoutOrder = idx; item.Parent = presetScroll; Instance.new("UICorner", item).CornerRadius = UDim.new(0, 6)
+		local loadBtn = Instance.new("TextButton"); loadBtn.Size = UDim2.new(1, -34, 1, 0); loadBtn.Position = UDim2.new(0, 6, 0, 0); loadBtn.BackgroundTransparency = 1; loadBtn.Text = "▶ " .. tostring(preset.name or ("Bộ #" .. idx)); loadBtn.TextColor3 = Color3.fromRGB(240, 245, 255); loadBtn.Font = Enum.Font.GothamSemibold; loadBtn.TextSize = 11; loadBtn.TextXAlignment = Enum.TextXAlignment.Left; loadBtn.Parent = item
+		local delBtn = Instance.new("TextButton"); delBtn.Size = UDim2.new(0, 24, 0, 20); delBtn.Position = UDim2.new(1, -27, 0.5, -10); delBtn.BackgroundColor3 = Color3.fromRGB(165, 45, 55); delBtn.Text = "X"; delBtn.TextColor3 = Color3.fromRGB(255, 255, 255); delBtn.Font = Enum.Font.GothamBold; delBtn.TextSize = 10; delBtn.Parent = item; Instance.new("UICorner", delBtn).CornerRadius = UDim.new(0, 5)
+		loadBtn.MouseButton1Click:Connect(function()
+			flightStyles = deepCopyStyles(preset.styles); standStyles = deepCopyStandStyles(preset.stands)
+			for i = 1, 3 do styleRows[i].idBox.Text = flightStyles[i].animId; styleRows[i].speedBox.Text = tostring(flightStyles[i].speed) end
+			for i = 1, 2 do standRows[i].idBox.Text = standStyles[i].animId; standRows[i].speedBox.Text = tostring(standStyles[i].speed) end
+			selectFlightStyle(1)
+		end)
+		delBtn.MouseButton1Click:Connect(function() table.remove(savedPresets, idx); persistPresets(); rebuildPresetList() end)
+	end
+end
+savePresetBtn.MouseButton1Click:Connect(function()
+	syncInputsToStyles()
+	local n = tostring(presetNameBox.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if n == "" then n = "Bộ bay #" .. (#savedPresets + 1) end
+	table.insert(savedPresets, 1, { name = n, styles = deepCopyStyles(flightStyles), stands = deepCopyStandStyles(standStyles) })
+	persistPresets(); rebuildPresetList(); presetNameBox.Text = ""
+end)
+
+stopFlying = function()
+	isFlying = false; isHovering = false; isStandMode = false; useAirFloor = true
+	if flightConnection then flightConnection:Disconnect(); flightConnection = nil end
+	if animKeepConnection then animKeepConnection:Disconnect(); animKeepConnection = nil end
+	if bodyGyro then bodyGyro:Destroy(); bodyGyro = nil end
+	if bodyVelocity then bodyVelocity:Destroy(); bodyVelocity = nil end
+	stopCurrentCustomAnim(); removeInvisibleFloor(); refreshStyleHighlight(); updateStatusText()
+end
+startFlying = function()
+	local char = player.Character; local root = char and char:FindFirstChild("HumanoidRootPart"); local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not root or not hum then return end
+	syncInputsToStyles(); isFlying = true; isHovering = false; refreshStyleHighlight(); applyStyleAnimation(true)
+	if bodyGyro then bodyGyro:Destroy() end; if bodyVelocity then bodyVelocity:Destroy() end
+	bodyGyro = Instance.new("BodyGyro"); bodyGyro.P = 30000; bodyGyro.D = 1000; bodyGyro.MaxTorque = Vector3.new(9e9, 9e9, 9e9); bodyGyro.CFrame = root.CFrame; bodyGyro.Parent = root
+	bodyVelocity = Instance.new("BodyVelocity"); bodyVelocity.MaxForce = Vector3.new(9e9, 9e9, 9e9); bodyVelocity.Velocity = Vector3.zero; bodyVelocity.Parent = root
+	animKeepConnection = RunService.Heartbeat:Connect(function() if isFlying then updateAirFloor(char, root) end end)
+	local curVel = Vector3.zero
+	flightConnection = RunService.RenderStepped:Connect(function()
+		if not isFlying or not root or not root.Parent then stopFlying(); return end
+		if isHovering then curVel = Vector3.zero; bodyVelocity.Velocity = Vector3.zero; return end
+		local dir = Vector3.zero; local roll = 0
+		if isBindPressed("forward") then dir += camera.CFrame.LookVector end
+		if isBindPressed("backward") then dir -= camera.CFrame.LookVector end
+		if isBindPressed("left") then dir -= camera.CFrame.RightVector; roll = math.rad(TILT_ANGLE) end
+		if isBindPressed("right") then dir += camera.CFrame.RightVector; roll = math.rad(-TILT_ANGLE) end
+		if isBindPressed("upOrStyle") then dir += Vector3.new(0, 1, 0) end
+		if isBindPressed("down") then dir -= Vector3.new(0, 1, 0) end
+		curVel = curVel:Lerp((dir.Magnitude > 0) and (dir.Unit * getActiveSpeed()) or Vector3.zero, SMOOTHNESS)
+		bodyVelocity.Velocity = curVel
+		bodyGyro.CFrame = bodyGyro.CFrame:Lerp(camera.CFrame.Rotation * CFrame.Angles(0, 0, roll), SMOOTHNESS)
+	end)
+	updateStatusText()
+end
+
+UserInputService.InputBegan:Connect(function(input)
+	if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+	if listeningItemTarget then
+		local target = listeningItemTarget
+		if input.KeyCode == Enum.KeyCode.Escape then
+			listeningItemTarget = nil
+			if rebuildEmoteListUI then rebuildEmoteListUI() end
+			if rebuildSavedAnimsUI then rebuildSavedAnimsUI() end
+			return
+		end
+		if input.KeyCode ~= Enum.KeyCode.Unknown then
+			local keyName = input.KeyCode.Name
+			if target.kind == "emote" and emoteList[target.index] then emoteList[target.index].hotkey = keyName; persistEmotes(); rebuildEmoteListUI()
+			elseif target.kind == "anim" and savedAnimPacks[target.index] then savedAnimPacks[target.index].hotkey = keyName; persistAnimPacks(); rebuildSavedAnimsUI() end
+		end
+		listeningItemTarget = nil
+		return
+	end
+	if listeningAction then
+		if input.KeyCode ~= Enum.KeyCode.Escape and input.KeyCode ~= Enum.KeyCode.Unknown then
+			keybinds[listeningAction] = input.KeyCode.Name; persistActiveConfig()
+		end
+		listeningAction = nil; refreshKeybindButtons(); return
+	end
+	if UserInputService:GetFocusedTextBox() then return end
+	local code = input.KeyCode.Name
+	for i, item in ipairs(emoteList) do
+		if item.hotkey == code then playEmoteAtIndex(i, true); rebuildEmoteListUI(); return end
+	end
+	for _, item in ipairs(savedAnimPacks) do
+		if item.hotkey == code then activateAnimPack(item.pack, item.name, true); return end
+	end
+	if code == keybinds.toggleGui then screenGui.Enabled = not screenGui.Enabled
+	elseif code == keybinds.toggleFly then if isFlying then stopFlying() else startFlying() end
+	elseif code == keybinds.toggleHover then if isFlying then isHovering = not isHovering; updateStatusText() end
+	elseif code == keybinds.cycleEmote then cycleNextEmote(); rebuildEmoteListUI()
+	elseif code == keybinds.stopEmotes then stopAllListEmotes(); stopSyncTarget(); rebuildEmoteListUI()
+	elseif code == keybinds.cycleAnimPack then cycleNextAnimPack()
+	elseif code == keybinds.stopAnimPack then stopAnimChangerPack()
+	elseif code == keybinds.upOrStyle then
+		styleTapCount += 1
+		if styleTapTimer then task.cancel(styleTapTimer) end
+		styleTapTimer = task.delay(MULTI_TAP_WINDOW, function() local t = math.clamp(styleTapCount, 1, 3); styleTapCount = 0; selectFlightStyle(t) end)
+	end
+end)
+
+pcall(function()
+	syncPackToAnimInputs(); updateAnimBadge(); refreshKeybindButtons(); refreshStyleHighlight()
+	rebuildEmoteListUI(); rebuildSavedAnimsUI(); rebuildPresetList(); rebuildSavedDuoUI(); rebuildPlayerListUI()
+	updateSyncStatusUI(); updateStatusText()
+	if animChangerActive then startAnimChangerLoop(true) end
+end)
