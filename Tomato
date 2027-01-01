@@ -28,12 +28,11 @@ ScreenGui.ResetOnSpawn = false
 ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 
 local MainFrame = Instance.new("Frame")
-MainFrame.Size = UDim2.new(0, 300, 0, 500)
-MainFrame.Position = UDim2.new(0.5, -150, 0.5, -250)
+MainFrame.Size = UDim2.new(0, 300, 0, 560)
+MainFrame.Position = UDim2.new(0.5, -150, 0.5, -280)
 MainFrame.BorderSizePixel = 0
 MainFrame.Parent = ScreenGui
 
--- Make the GUI round
 local UICorner = Instance.new("UICorner")
 UICorner.CornerRadius = UDim.new(0, 20)
 UICorner.Parent = MainFrame
@@ -48,25 +47,37 @@ Title.Font = Enum.Font.Fondamento
 Title.TextSize = 22
 Title.Parent = MainFrame
 
--- Round the title
 local TitleCorner = Instance.new("UICorner")
 TitleCorner.CornerRadius = UDim.new(0, 20)
 TitleCorner.Parent = Title
 
 local ToggleButton = Instance.new("TextButton")
-ToggleButton.Size = UDim2.new(0.8, 0, 0, 40)
-ToggleButton.Position = UDim2.new(0.1, 0, 0.1, 0)
-ToggleButton.Text = "Ring Off"
+ToggleButton.Size = UDim2.new(0.62, 0, 0, 38)
+ToggleButton.Position = UDim2.new(0.08, 0, 0.085, 0)
+ToggleButton.Text = "Tornado Off (C)"
 ToggleButton.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
 ToggleButton.TextColor3 = Color3.fromRGB(0, 0, 0)
 ToggleButton.Font = Enum.Font.Fondamento
-ToggleButton.TextSize = 18
+ToggleButton.TextSize = 16
 ToggleButton.Parent = MainFrame
 
--- Round the toggle button
 local ToggleCorner = Instance.new("UICorner")
 ToggleCorner.CornerRadius = UDim.new(0, 10)
 ToggleCorner.Parent = ToggleButton
+
+local PlayersToggleButton = Instance.new("TextButton")
+PlayersToggleButton.Size = UDim2.new(0.2, 0, 0, 38)
+PlayersToggleButton.Position = UDim2.new(0.72, 0, 0.085, 0)
+PlayersToggleButton.Text = "Players"
+PlayersToggleButton.BackgroundColor3 = Color3.fromRGB(255, 220, 80)
+PlayersToggleButton.TextColor3 = Color3.fromRGB(0, 0, 0)
+PlayersToggleButton.Font = Enum.Font.Fondamento
+PlayersToggleButton.TextSize = 14
+PlayersToggleButton.Parent = MainFrame
+
+local PlayersBtnCorner = Instance.new("UICorner")
+PlayersBtnCorner.CornerRadius = UDim.new(0, 10)
+PlayersBtnCorner.Parent = PlayersToggleButton
 
 -- Configuration table
 local config = {
@@ -74,28 +85,46 @@ local config = {
     height = 100,
     rotationSpeed = 10,
     attractionStrength = 1000,
+    frontDistance = 15, -- Khoảng cách cho chế độ H (trước mặt)
+    headDistance = 12,  -- Khoảng cách an toàn cho chế độ G (trên đầu)
 }
 
--- Save and load functions
 local function saveConfig()
-    local configStr = HttpService:JSONEncode(config)
-    writefile("SuperRingPartsConfig.txt", configStr)
+    if typeof(writefile) == "function" then
+        pcall(writefile, "SuperRingPartsConfig.txt", HttpService:JSONEncode(config))
+    end
 end
 
 local function loadConfig()
-    if isfile("SuperRingPartsConfig.txt") then
-        local configStr = readfile("SuperRingPartsConfig.txt")
-        config = HttpService:JSONDecode(configStr)
+    if typeof(isfile) == "function" and typeof(readfile) == "function" then
+        local ok, content = pcall(function()
+            if isfile("SuperRingPartsConfig.txt") then
+                return readfile("SuperRingPartsConfig.txt")
+            end
+        end)
+        if ok and content then
+            local decoded = HttpService:JSONDecode(content)
+            if type(decoded) == "table" then
+                for k, v in pairs(decoded) do
+                    if config[k] ~= nil then
+                        config[k] = v
+                    end
+                end
+            end
+        end
     end
 end
 
 loadConfig()
 
--- Function to create control buttons and textboxes
-local function createControl(name, positionY, color, labelText, defaultValue, callback)
+local displayLabels = {}
+
+local function createControl(name, positionY, color, labelText, defaultValue, step, callback)
+    step = step or 10
+
     local DecreaseButton = Instance.new("TextButton")
-    DecreaseButton.Size = UDim2.new(0.2, 0, 0, 40)
-    DecreaseButton.Position = UDim2.new(0.1, 0, positionY, 0)
+    DecreaseButton.Size = UDim2.new(0.18, 0, 0, 32)
+    DecreaseButton.Position = UDim2.new(0.08, 0, positionY, 0)
     DecreaseButton.Text = "-"
     DecreaseButton.BackgroundColor3 = color
     DecreaseButton.TextColor3 = Color3.fromRGB(0, 0, 0)
@@ -104,8 +133,8 @@ local function createControl(name, positionY, color, labelText, defaultValue, ca
     DecreaseButton.Parent = MainFrame
 
     local IncreaseButton = Instance.new("TextButton")
-    IncreaseButton.Size = UDim2.new(0.2, 0, 0, 40)
-    IncreaseButton.Position = UDim2.new(0.7, 0, positionY, 0)
+    IncreaseButton.Size = UDim2.new(0.18, 0, 0, 32)
+    IncreaseButton.Position = UDim2.new(0.74, 0, positionY, 0)
     IncreaseButton.Text = "+"
     IncreaseButton.BackgroundColor3 = color
     IncreaseButton.TextColor3 = Color3.fromRGB(0, 0, 0)
@@ -114,86 +143,68 @@ local function createControl(name, positionY, color, labelText, defaultValue, ca
     IncreaseButton.Parent = MainFrame
 
     local Display = Instance.new("TextLabel")
-    Display.Size = UDim2.new(0.4, 0, 0, 40)
-    Display.Position = UDim2.new(0.3, 0, positionY, 0)
+    Display.Size = UDim2.new(0.46, 0, 0, 32)
+    Display.Position = UDim2.new(0.27, 0, positionY, 0)
     Display.Text = labelText .. ": " .. defaultValue
     Display.BackgroundColor3 = Color3.fromRGB(255, 153, 51)
     Display.TextColor3 = Color3.fromRGB(0, 0, 0)
     Display.Font = Enum.Font.Fondamento
-    Display.TextSize = 18
+    Display.TextSize = 15
     Display.Parent = MainFrame
 
-    -- Add TextBox for input
+    displayLabels[name] = Display
+
     local TextBox = Instance.new("TextBox")
-    TextBox.Size = UDim2.new(0.8, 0, 0, 35)
-    TextBox.Position = UDim2.new(0.1, 0, positionY + 0.1, 0)
+    TextBox.Size = UDim2.new(0.84, 0, 0, 24)
+    TextBox.Position = UDim2.new(0.08, 0, positionY + 0.06, 0)
     TextBox.PlaceholderText = "Enter " .. labelText
-    TextBox.BackgroundColor3 = Color3.fromRGB(0, 0, 255)
-    TextBox.TextColor3 = Color3.fromRGB(0, 0, 0)
+    TextBox.BackgroundColor3 = Color3.fromRGB(30, 60, 220)
+    TextBox.TextColor3 = Color3.fromRGB(255, 255, 255)
     TextBox.Font = Enum.Font.Fondamento
-    TextBox.TextSize = 18
+    TextBox.TextSize = 14
     TextBox.Parent = MainFrame
 
     local TextBoxCorner = Instance.new("UICorner")
-    TextBoxCorner.CornerRadius = UDim.new(0, 10)
+    TextBoxCorner.CornerRadius = UDim.new(0, 8)
     TextBoxCorner.Parent = TextBox
 
-    DecreaseButton.MouseButton1Click:Connect(function()
-        local value = tonumber(Display.Text:match("%d+"))
-        value = math.max(0, value - 10)
-        Display.Text = labelText .. ": " .. value
-        callback(value)
+    local function applyValue(newVal)
+        newVal = math.clamp(newVal, 0, 10000)
+        Display.Text = labelText .. ": " .. newVal
+        callback(newVal)
         playSound("12221967")
         saveConfig()
+    end
+
+    DecreaseButton.MouseButton1Click:Connect(function()
+        local current = tonumber(Display.Text:match("%d+")) or defaultValue
+        applyValue(math.max(0, current - step))
     end)
 
     IncreaseButton.MouseButton1Click:Connect(function()
-        local value = tonumber(Display.Text:match("%d+"))
-        value = math.min(10000, value + 10)
-        Display.Text = labelText .. ": " .. value
-        callback(value)
-        playSound("12221967")
-        saveConfig()
+        local current = tonumber(Display.Text:match("%d+")) or defaultValue
+        applyValue(math.min(10000, current + step))
     end)
 
     TextBox.FocusLost:Connect(function(enterPressed)
         if enterPressed then
             local newValue = tonumber(TextBox.Text)
             if newValue then
-                newValue = math.clamp(newValue, 0, 10000)
-                Display.Text = labelText .. ": " .. newValue
-                TextBox.Text = ""
-                callback(newValue)
-                playSound("12221967")
-                saveConfig()
-            else
-                TextBox.Text = ""
+                applyValue(newValue)
             end
+            TextBox.Text = ""
         end
     end)
 end
 
-createControl("Radius", 0.2, Color3.fromRGB(153, 153, 0), "Radius", config.radius, function(value)
-    config.radius = value
-    saveConfig()
-end)
+createControl("Radius", 0.165, Color3.fromRGB(153, 153, 0), "Radius", config.radius, 10, function(v) config.radius = v end)
+createControl("Height", 0.295, Color3.fromRGB(153, 0, 153), "Height", config.height, 10, function(v) config.height = v end)
+createControl("RotationSpeed", 0.425, Color3.fromRGB(0, 153, 153), "Rot Speed", config.rotationSpeed, 5, function(v) config.rotationSpeed = v end)
+createControl("AttractionStrength", 0.555, Color3.fromRGB(153, 0, 0), "Strength", config.attractionStrength, 100, function(v) config.attractionStrength = v end)
+createControl("FrontDist", 0.685, Color3.fromRGB(60, 180, 120), "Dist H", config.frontDistance, 2, function(v) config.frontDistance = v end)
+createControl("HeadDist", 0.815, Color3.fromRGB(220, 140, 40), "Dist G", config.headDistance, 2, function(v) config.headDistance = v end)
 
-createControl("Height", 0.4, Color3.fromRGB(153, 0, 153), "Height", config.height, function(value)
-    config.height = value
-    saveConfig()
-end)
-
-createControl("RotationSpeed", 0.6, Color3.fromRGB(0, 153, 153), "Rotation Speed", config.rotationSpeed, function(value)
-    config.rotationSpeed = value
-    saveConfig()
-end)
-
-createControl("AttractionStrength", 0.8, Color3.fromRGB(153, 0, 0), "Attraction Strength", config.attractionStrength, function(value)
-    config.attractionStrength = value
-    saveConfig()
-end)
-
--- Add minimize button
+-- Minimize button
 local MinimizeButton = Instance.new("TextButton")
 MinimizeButton.Size = UDim2.new(0, 30, 0, 30)
 MinimizeButton.Position = UDim2.new(1, -35, 0, 5)
@@ -204,12 +215,62 @@ MinimizeButton.Font = Enum.Font.Fondamento
 MinimizeButton.TextSize = 15
 MinimizeButton.Parent = MainFrame
 
--- Round the minimize button
 local MinimizeCorner = Instance.new("UICorner")
 MinimizeCorner.CornerRadius = UDim.new(0, 15)
 MinimizeCorner.Parent = MinimizeButton
 
--- Minimize functionality
+-- Player List Panel (bên cạnh MainFrame)
+local PlayerPanel = Instance.new("Frame")
+PlayerPanel.Name = "PlayerTargetPanel"
+PlayerPanel.Size = UDim2.new(0, 235, 0, 420)
+PlayerPanel.Position = UDim2.new(1, 12, 0, 0)
+PlayerPanel.BackgroundColor3 = Color3.fromRGB(24, 24, 32)
+PlayerPanel.BorderSizePixel = 0
+PlayerPanel.Visible = false
+PlayerPanel.Parent = MainFrame
+
+local PanelCorner = Instance.new("UICorner")
+PanelCorner.CornerRadius = UDim.new(0, 16)
+PanelCorner.Parent = PlayerPanel
+
+local PanelTitle = Instance.new("TextLabel")
+PanelTitle.Size = UDim2.new(1, -16, 0, 32)
+PanelTitle.Position = UDim2.new(0, 8, 0, 6)
+PanelTitle.BackgroundTransparency = 1
+PanelTitle.Text = "Player Targets"
+PanelTitle.TextColor3 = Color3.fromRGB(0, 255, 255)
+PanelTitle.Font = Enum.Font.Fondamento
+PanelTitle.TextSize = 18
+PanelTitle.Parent = PlayerPanel
+
+local ClearTargetBtn = Instance.new("TextButton")
+ClearTargetBtn.Size = UDim2.new(1, -16, 0, 28)
+ClearTargetBtn.Position = UDim2.new(0, 8, 0, 40)
+ClearTargetBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 50)
+ClearTargetBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+ClearTargetBtn.Font = Enum.Font.Fondamento
+ClearTargetBtn.TextSize = 14
+ClearTargetBtn.Text = "Clear Target (Self)"
+ClearTargetBtn.Parent = PlayerPanel
+
+local ClearCorner = Instance.new("UICorner")
+ClearCorner.CornerRadius = UDim.new(0, 8)
+ClearCorner.Parent = ClearTargetBtn
+
+local PlayerScroll = Instance.new("ScrollingFrame")
+PlayerScroll.Size = UDim2.new(1, -16, 1, -82)
+PlayerScroll.Position = UDim2.new(0, 8, 0, 74)
+PlayerScroll.BackgroundTransparency = 1
+PlayerScroll.ScrollBarThickness = 5
+PlayerScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+PlayerScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+PlayerScroll.Parent = PlayerPanel
+
+local ListLayout = Instance.new("UIListLayout")
+ListLayout.Padding = UDim.new(0, 6)
+ListLayout.SortOrder = Enum.SortOrder.Name
+ListLayout.Parent = PlayerScroll
+
 local minimized = false
 MinimizeButton.MouseButton1Click:Connect(function()
     minimized = not minimized
@@ -222,10 +283,10 @@ MinimizeButton.MouseButton1Click:Connect(function()
             end
         end
     else
-        MainFrame:TweenSize(UDim2.new(0, 300, 0, 500), "Out", "Quad", 0.3, true)
+        MainFrame:TweenSize(UDim2.new(0, 300, 0, 560), "Out", "Quad", 0.3, true)
         MinimizeButton.Text = "-"
         for _, child in pairs(MainFrame:GetChildren()) do
-            if child:IsA("GuiObject") then
+            if child:IsA("GuiObject") and child ~= PlayerPanel then
                 child.Visible = true
             end
         end
@@ -233,13 +294,14 @@ MinimizeButton.MouseButton1Click:Connect(function()
     playSound("12221967")
 end)
 
--- Make GUI draggable
-local dragging
-local dragInput
-local dragStart
-local startPos
+PlayersToggleButton.MouseButton1Click:Connect(function()
+    PlayerPanel.Visible = not PlayerPanel.Visible
+    playSound("12221967")
+end)
 
-local function update(input)
+-- Draggable GUI
+local dragging, dragInput, dragStart, startPos
+local function updateDrag(input)
     local delta = input.Position - dragStart
     MainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
 end
@@ -249,7 +311,6 @@ MainFrame.InputBegan:Connect(function(input)
         dragging = true
         dragStart = input.Position
         startPos = MainFrame.Position
-        
         input.Changed:Connect(function()
             if input.UserInputState == Enum.UserInputState.End then
                 dragging = false
@@ -266,22 +327,12 @@ end)
 
 UserInputService.InputChanged:Connect(function(input)
     if input == dragInput and dragging then
-        update(input)
+        updateDrag(input)
     end
 end)
 
--- Ring Parts Claim
+-- Network / SimulationRadius
 local Workspace = game:GetService("Workspace")
-
-local character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
-local humanoidRootPart = character:WaitForChild("HumanoidRootPart")
-
-local Folder = Instance.new("Folder", Workspace)
-local Part = Instance.new("Part", Folder)
-local Attachment1 = Instance.new("Attachment", Part)
-Part.Anchored = true
-Part.CanCollide = false
-Part.Transparency = 1
 
 if not getgenv().Network then
     getgenv().Network = {
@@ -289,70 +340,41 @@ if not getgenv().Network then
         Velocity = Vector3.new(14.46262424, 14.46262424, 14.46262424)
     }
 
-    Network.RetainPart = function(Part)
-        if typeof(Part) == "Instance" and Part:IsA("BasePart") and Part:IsDescendantOf(Workspace) then
-            table.insert(Network.BaseParts, Part)
-            Part.CustomPhysicalProperties = PhysicalProperties.new(0, 0, 0, 0, 0)
-            Part.CanCollide = false
-        end
-    end
-
+    local simAccum = 0
     local function EnablePartControl()
         LocalPlayer.ReplicationFocus = Workspace
-        RunService.Heartbeat:Connect(function()
-            sethiddenproperty(LocalPlayer, "SimulationRadius", math.huge)
-            for _, Part in pairs(Network.BaseParts) do
-                if Part:IsDescendantOf(Workspace) then
-                    Part.Velocity = Network.Velocity
-                end
-            end
+        RunService.Heartbeat:Connect(function(dt)
+            simAccum += dt
+            if simAccum < 0.1 then return end
+            simAccum = 0
+
+            pcall(function()
+                sethiddenproperty(LocalPlayer, "SimulationRadius", math.huge)
+            end)
         end)
     end
-
     EnablePartControl()
 end
 
-local function ForcePart(v)
-    if v:IsA("Part") and not v.Anchored and not v.Parent:FindFirstChild("Humanoid") and not v.Parent:FindFirstChild("Head") and v.Name ~= "Handle" then
-        for _, x in next, v:GetChildren() do
-            if x:IsA("BodyAngularVelocity") or x:IsA("BodyForce") or x:IsA("BodyGyro") or x:IsA("BodyPosition") or x:IsA("BodyThrust") or x:IsA("BodyVelocity") or x:IsA("RocketPropulsion") then
-                x:Destroy()
-            end
-        end
-        if v:FindFirstChild("Attachment") then
-            v:FindFirstChild("Attachment"):Destroy()
-        end
-        if v:FindFirstChild("AlignPosition") then
-            v:FindFirstChild("AlignPosition"):Destroy()
-        end
-        if v:FindFirstChild("Torque") then
-            v:FindFirstChild("Torque"):Destroy()
-        end
-        v.CanCollide = false
-        local Torque = Instance.new("Torque", v)
-        Torque.Torque = Vector3.new(100000, 100000, 100000)
-        local AlignPosition = Instance.new("AlignPosition", v)
-        local Attachment2 = Instance.new("Attachment", v)
-        Torque.Attachment0 = Attachment2
-        AlignPosition.MaxForce = 9999999999999999999999999999999
-        AlignPosition.MaxVelocity = math.huge
-        AlignPosition.Responsiveness = 200
-        AlignPosition.Attachment0 = Attachment2
-        AlignPosition.Attachment1 = Attachment1
-    end
-end
-
--- Edits
+-- Trạng thái hoạt động
 local ringPartsEnabled = false
+local mode = "tornado" -- "tornado" | "front" | "head" | "target"
+local isLaunched = false
+local launchDirection = Vector3.zero
+local currentTargetPos = Vector3.zero
+local selectedTargetPlayer = nil
 
-local function RetainPart(Part)
-    if Part:IsA("BasePart") and not Part.Anchored and Part:IsDescendantOf(workspace) then
-        if Part.Parent == LocalPlayer.Character or Part:IsDescendantOf(LocalPlayer.Character) then
+local LAUNCH_SPEED = 180
+local MAX_ACTIVE_PARTS = 250 -- Hạ xuống 120-180 nếu máy vẫn khựng
+local HEARTBEAT_INTERVAL = 0.03 -- ~30Hz để tránh nghẽn frame
+
+local function RetainPart(part)
+    if part:IsA("BasePart") and not part.Anchored and part:IsDescendantOf(Workspace) then
+        if LocalPlayer.Character and (part.Parent == LocalPlayer.Character or part:IsDescendantOf(LocalPlayer.Character)) then
             return false
         end
-
-        Part.CustomPhysicalProperties = PhysicalProperties.new(0, 0, 0, 0, 0)
-        Part.CanCollide = false
+        part.CustomPhysicalProperties = PhysicalProperties.new(0, 0, 0, 0, 0)
+        part.CanCollide = false
         return true
     end
     return false
@@ -360,317 +382,414 @@ end
 
 local parts = {}
 local function addPart(part)
-    if RetainPart(part) then
-        if not table.find(parts, part) then
-            table.insert(parts, part)
-        end
+    if RetainPart(part) and not table.find(parts, part) then
+        table.insert(parts, part)
     end
 end
 
 local function removePart(part)
-    local index = table.find(parts, part)
-    if index then
-        table.remove(parts, index)
+    local idx = table.find(parts, part)
+    if idx then
+        table.remove(idx)
     end
 end
 
-for _, part in pairs(workspace:GetDescendants()) do
+for _, part in pairs(Workspace:GetDescendants()) do
     addPart(part)
 end
+Workspace.DescendantAdded:Connect(addPart)
+Workspace.DescendantRemoving:Connect(removePart)
 
-workspace.DescendantAdded:Connect(addPart)
-workspace.DescendantRemoving:Connect(removePart)
+local function updateToggleButtonUI()
+    if ringPartsEnabled then
+        if mode == "tornado" then
+            ToggleButton.Text = "Tornado On (C)"
+        elseif mode == "front" then
+            ToggleButton.Text = isLaunched and "Front: Shot (F)" or "Front: Hold (H)"
+        elseif mode == "head" then
+            ToggleButton.Text = "Head Hold (G)"
+        elseif mode == "target" and selectedTargetPlayer then
+            ToggleButton.Text = "Target: " .. selectedTargetPlayer.Name
+        end
+        ToggleButton.BackgroundColor3 = Color3.fromRGB(50, 205, 50)
+    else
+        ToggleButton.Text = (mode == "tornado" and "Tornado Off (C)" or (string.upper(mode) .. " Off (C)"))
+        ToggleButton.BackgroundColor3 = Color3.fromRGB(160, 82, 45)
+    end
+end
 
-RunService.Heartbeat:Connect(function()
+local function toggleRing()
+    ringPartsEnabled = not ringPartsEnabled
+    if not ringPartsEnabled then
+        isLaunched = false
+    end
+    updateToggleButtonUI()
+    playSound("12221967")
+end
+
+-- Quản lý danh sách người chơi + ảnh đại diện
+local playerRows = {}
+
+local function refreshPlayerRowHighlights()
+    for plr, row in pairs(playerRows) do
+        local btn = row:FindFirstChild("SelectBtn")
+        if btn then
+            local active = (selectedTargetPlayer == plr and mode == "target")
+            btn.BackgroundColor3 = active and Color3.fromRGB(40, 180, 90) or Color3.fromRGB(45, 45, 62)
+        end
+    end
+end
+
+local function createPlayerRow(plr)
+    if plr == LocalPlayer or playerRows[plr] then return end
+
+    local row = Instance.new("Frame")
+    row.Name = plr.Name
+    row.Size = UDim2.new(1, 0, 0, 52)
+    row.BackgroundTransparency = 1
+    row.Parent = PlayerScroll
+
+    local btn = Instance.new("TextButton")
+    btn.Name = "SelectBtn"
+    btn.Size = UDim2.new(1, 0, 1, 0)
+    btn.BackgroundColor3 = Color3.fromRGB(45, 45, 62)
+    btn.Text = ""
+    btn.AutoButtonColor = true
+    btn.Parent = row
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 10)
+    corner.Parent = btn
+
+    local avatar = Instance.new("ImageLabel")
+    avatar.Size = UDim2.new(0, 42, 0, 42)
+    avatar.Position = UDim2.new(0, 5, 0.5, -21)
+    avatar.BackgroundColor3 = Color3.fromRGB(25, 25, 35)
+    avatar.BorderSizePixel = 0
+    avatar.Parent = btn
+
+    local avCorner = Instance.new("UICorner")
+    avCorner.CornerRadius = UDim.new(1, 0)
+    avCorner.Parent = avatar
+
+    task.spawn(function()
+        local ok, img = pcall(function()
+            return Players:GetUserThumbnailAsync(plr.UserId, Enum.ThumbnailType.AvatarThumbnail, Enum.ThumbnailSize.Size150x150)
+        end)
+        if ok and img and avatar.Parent then
+            avatar.Image = img
+        end
+    end)
+
+    local nameLabel = Instance.new("TextLabel")
+    nameLabel.Size = UDim2.new(1, -56, 1, 0)
+    nameLabel.Position = UDim2.new(0, 52, 0, 0)
+    nameLabel.BackgroundTransparency = 1
+    nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+    nameLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+    nameLabel.Font = Enum.Font.Fondamento
+    nameLabel.TextSize = 14
+    nameLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    nameLabel.Text = plr.DisplayName .. "\n@" .. plr.Name
+    nameLabel.Parent = btn
+
+    btn.MouseButton1Click:Connect(function()
+        if selectedTargetPlayer == plr and mode == "target" then
+            selectedTargetPlayer = nil
+            mode = "tornado"
+        else
+            selectedTargetPlayer = plr
+            mode = "target"
+            isLaunched = false
+            ringPartsEnabled = true
+        end
+        refreshPlayerRowHighlights()
+        updateToggleButtonUI()
+        playSound("12221967")
+    end)
+
+    playerRows[plr] = row
+end
+
+local function removePlayerRow(plr)
+    local row = playerRows[plr]
+    if row then
+        row:Destroy()
+        playerRows[plr] = nil
+    end
+    if selectedTargetPlayer == plr then
+        selectedTargetPlayer = nil
+        if mode == "target" then
+            mode = "tornado"
+            updateToggleButtonUI()
+        end
+    end
+end
+
+for _, plr in ipairs(Players:GetPlayers()) do
+    createPlayerRow(plr)
+end
+Players.PlayerAdded:Connect(createPlayerRow)
+Players.PlayerRemoving:Connect(removePlayerRow)
+
+ClearTargetBtn.MouseButton1Click:Connect(function()
+    selectedTargetPlayer = nil
+    mode = "tornado"
+    refreshPlayerRowHighlights()
+    updateToggleButtonUI()
+    playSound("12221967")
+end)
+
+-- Vòng lặp vật lý chính (đã tối ưu chống lag)
+local accTime = 0
+RunService.Heartbeat:Connect(function(dt)
     if not ringPartsEnabled then return end
-    
-    local humanoidRootPart = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-    if humanoidRootPart then
-        local tornadoCenter = humanoidRootPart.Position
-        for _, part in pairs(parts) do
-            if part.Parent and not part.Anchored then
+    accTime += dt
+    if accTime < HEARTBEAT_INTERVAL then return end
+    local stepDt = accTime
+    accTime = 0
+
+    local myHRP = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    if not myHRP then return end
+
+    local activeCount = 0
+    local maxScanDist = math.max(config.radius, config.frontDistance + 60, config.headDistance + 60, 120)
+
+    if mode == "tornado" then
+        local center = myHRP.Position
+        for i = #parts, 1, -1 do
+            local part = parts[i]
+            if not part or not part.Parent then
+                table.remove(parts, i)
+            elseif not part.Anchored then
                 local pos = part.Position
-                local distance = (Vector3.new(pos.X, tornadoCenter.Y, pos.Z) - tornadoCenter).Magnitude
-                local angle = math.atan2(pos.Z - tornadoCenter.Z, pos.X - tornadoCenter.X)
-                local newAngle = angle + math.rad(config.rotationSpeed)
-                local targetPos = Vector3.new(
-                    tornadoCenter.X + math.cos(newAngle) * math.min(config.radius, distance),
-                    tornadoCenter.Y + (config.height * (math.abs(math.sin((pos.Y - tornadoCenter.Y) / config.height)))),
-                    tornadoCenter.Z + math.sin(newAngle) * math.min(config.radius, distance)
-                )
-                local directionToTarget = (targetPos - part.Position).unit
-                part.Velocity = directionToTarget * config.attractionStrength
+                local flatDist = (Vector3.new(pos.X, center.Y, pos.Z) - center).Magnitude
+                if flatDist <= maxScanDist then
+                    activeCount += 1
+                    if activeCount > MAX_ACTIVE_PARTS then break end
+
+                    local angle = math.atan2(pos.Z - center.Z, pos.X - center.X) + math.rad(config.rotationSpeed)
+                    local r = math.min(config.radius, flatDist)
+                    local targetPos = Vector3.new(
+                        center.X + math.cos(angle) * r,
+                        center.Y + (config.height * math.abs(math.sin((pos.Y - center.Y) / math.max(config.height, 1)))),
+                        center.Z + math.sin(angle) * r
+                    )
+                    local diff = targetPos - pos
+                    if diff.Magnitude > 0.25 then
+                        part.AssemblyLinearVelocity = diff.Unit * config.attractionStrength
+                    end
+                end
+            end
+        end
+    elseif mode == "front" then
+        if not isLaunched then
+            currentTargetPos = myHRP.Position + (myHRP.CFrame.LookVector * config.frontDistance)
+        else
+            currentTargetPos = currentTargetPos + (launchDirection * LAUNCH_SPEED * stepDt)
+        end
+
+        for i = #parts, 1, -1 do
+            local part = parts[i]
+            if not part or not part.Parent then
+                table.remove(parts, i)
+            elseif not part.Anchored then
+                local diff = currentTargetPos - part.Position
+                local dist = diff.Magnitude
+                if dist <= maxScanDist * 2 then
+                    activeCount += 1
+                    if activeCount > MAX_ACTIVE_PARTS then break end
+
+                    if dist > 1.2 then
+                        local speed = isLaunched and config.attractionStrength or math.min(config.attractionStrength, dist * 12)
+                        part.AssemblyLinearVelocity = diff.Unit * speed
+                    end
+                end
+            end
+        end
+    elseif mode == "head" then
+        local safeHeadPos = myHRP.Position + Vector3.new(0, config.headDistance, 0)
+        for i = #parts, 1, -1 do
+            local part = parts[i]
+            if not part or not part.Parent then
+                table.remove(parts, i)
+            elseif not part.Anchored then
+                local diff = safeHeadPos - part.Position
+                local dist = diff.Magnitude
+                if dist <= maxScanDist * 2 then
+                    activeCount += 1
+                    if activeCount > MAX_ACTIVE_PARTS then break end
+
+                    if dist > 1.5 then
+                        local speed = math.min(config.attractionStrength, dist * 10)
+                        part.AssemblyLinearVelocity = diff.Unit * speed
+                    end
+                end
+            end
+        end
+    elseif mode == "target" and selectedTargetPlayer then
+        local targetHRP = selectedTargetPlayer.Character and selectedTargetPlayer.Character:FindFirstChild("HumanoidRootPart")
+        if targetHRP then
+            for i = #parts, 1, -1 do
+                local part = parts[i]
+                if not part or not part.Parent then
+                    table.remove(parts, i)
+                elseif not part.Anchored then
+                    local diff = targetHRP.Position - part.Position
+                    if diff.Magnitude <= maxScanDist * 3 and diff.Magnitude > 1 then
+                        activeCount += 1
+                        if activeCount > MAX_ACTIVE_PARTS then break end
+                        part.AssemblyLinearVelocity = diff.Unit * config.attractionStrength
+                    end
+                end
             end
         end
     end
 end)
 
--- Button functionality
-ToggleButton.MouseButton1Click:Connect(function()
-    ringPartsEnabled = not ringPartsEnabled
-    ToggleButton.Text = ringPartsEnabled and "Tornado On" or "Tornado Off"
-    ToggleButton.BackgroundColor3 = ringPartsEnabled and Color3.fromRGB(50, 205, 50) or Color3.fromRGB(160, 82, 45)
-    playSound("12221967")
+ToggleButton.MouseButton1Click:Connect(toggleRing)
+
+-- Hotkeys: C (On/Off), Q (-Radius), E (+Radius), H (Front), G (Head), F (Shoot/Recall)
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+
+    if input.KeyCode == Enum.KeyCode.C then
+        toggleRing()
+    elseif input.KeyCode == Enum.KeyCode.Q then
+        config.radius = math.max(0, config.radius - 10)
+        if displayLabels["Radius"] then
+            displayLabels["Radius"].Text = "Radius: " .. config.radius
+        end
+        playSound("12221967")
+        saveConfig()
+    elseif input.KeyCode == Enum.KeyCode.E then
+        config.radius = math.min(10000, config.radius + 10)
+        if displayLabels["Radius"] then
+            displayLabels["Radius"].Text = "Radius: " .. config.radius
+        end
+        playSound("12221967")
+        saveConfig()
+    elseif input.KeyCode == Enum.KeyCode.H then
+        mode = (mode == "front") and "tornado" or "front"
+        isLaunched = false
+        refreshPlayerRowHighlights()
+        updateToggleButtonUI()
+        playSound("12221967")
+        StarterGui:SetCore("SendNotification", {
+            Title = "Mode (H)",
+            Text = (mode == "front") and ("Hút trước mặt (Dist H: " .. config.frontDistance .. ")") or "Lốc xoáy (Tornado)",
+            Duration = 3
+        })
+    elseif input.KeyCode == Enum.KeyCode.G then
+        mode = (mode == "head") and "tornado" or "head"
+        isLaunched = false
+        refreshPlayerRowHighlights()
+        updateToggleButtonUI()
+        playSound("12221967")
+        StarterGui:SetCore("SendNotification", {
+            Title = "Mode (G)",
+            Text = (mode == "head") and ("Hút trên đầu an toàn (Dist G: " .. config.headDistance .. ")") or "Lốc xoáy (Tornado)",
+            Duration = 3
+        })
+    elseif input.KeyCode == Enum.KeyCode.F then
+        if mode == "front" and ringPartsEnabled then
+            local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                isLaunched = not isLaunched
+                launchDirection = hrp.CFrame.LookVector
+                currentTargetPos = hrp.Position + (launchDirection * config.frontDistance)
+                updateToggleButtonUI()
+                playSound("12221967")
+            end
+        end
+    end
 end)
 
--- Get player thumbnail
+-- Notifications
 local userId = Players:GetUserIdFromNameAsync("Robloxlukasgames")
 local thumbType = Enum.ThumbnailType.HeadShot
 local thumbSize = Enum.ThumbnailSize.Size420x420
-local content, isReady = Players:GetUserThumbnailAsync(userId, thumbType, thumbSize)
+local content = Players:GetUserThumbnailAsync(userId, thumbType, thumbSize)
 
 StarterGui:SetCore("SendNotification", {
-    Title = "Hey",
-    Text = "Enjoy the Script!",
+    Title = "Tomato V6+",
+    Text = "C: On/Off | Q/E: Radius | H: Front | G: Head | F: Shoot/Recall",
     Icon = content,
-    Duration = 5
+    Duration = 6
 })
 
-StarterGui:SetCore("SendNotification", {
-    Title = "TIPS",
-    Text = "Click Textbox To edit Any of them",
-    Icon = content,
-    Duration = 5
-})
-
-StarterGui:SetCore("SendNotification", {
-    Title = "Credits",
-    Text = "On scriptblox!",
-    Icon = content,
-    Duration = 5
-})
-
-
--- Rainbow Background Effect
+-- Rainbow Background & Title
 local hue = 0
 RunService.Heartbeat:Connect(function()
     hue = (hue + 0.01) % 1
     MainFrame.BackgroundColor3 = Color3.fromHSV(hue, 1, 1)
+    Title.TextColor3 = Color3.fromHSV((hue + 0.3) % 1, 1, 1)
 end)
 
--- Rainbow TextLabel
-local textHue = 0
-RunService.Heartbeat:Connect(function()
-    textHue = (textHue + 0.01) % 1
-    Title.TextColor3 = Color3.fromHSV(textHue, 1, 1)
+-- Extra Buttons
+local function makeExtraBtn(name, posX, color, text, callback)
+    local b = Instance.new("TextButton")
+    b.Parent = MainFrame
+    b.Name = name
+    b.BackgroundColor3 = color
+    b.BorderSizePixel = 1
+    b.BorderColor3 = Color3.fromRGB(17, 17, 17)
+    b.Position = UDim2.new(posX, 0, 1, 0)
+    b.Size = UDim2.new(0.08, 0, 0.1, 0)
+    b.Font = Enum.Font.Legacy
+    b.TextColor3 = Color3.fromRGB(242, 243, 243)
+    b.Text = text
+    b.TextScaled = true
+    b.TextWrapped = true
+    b.MouseButton1Click:Connect(callback)
+end
+
+makeExtraBtn("Fly gui", 1.0, Color3.fromRGB(0, 0, 255), "Fly Gui", function()
+    loadstring(game:HttpGet("https://pastebin.com/raw/YSL3xKYU"))()
 end)
 
-
--- fly gui
-
-local TextButton1 = Instance.new("TextButton") 
-TextButton1.Parent = MainFrame
-TextButton1.Name = "Fly gui"
-TextButton1.BackgroundColor3 = Color3.fromRGB(0,0,255)
-TextButton1.BackgroundTransparency = 0
-TextButton1.BorderSizePixel = 1
-TextButton1.BorderColor3 = Color3.fromRGB(17,17,17)
-TextButton1.Position = UDim2.new(1,0,1)
-TextButton1.Size = UDim2.new(0.08,0,0.1)
-TextButton1.Font = Enum.Font.Legacy
-TextButton1.TextColor3 = Color3.fromRGB(242,243,243)
-TextButton1.Text = "Fly Gui"
-TextButton1.TextSize = 18
-TextButton1.TextScaled = true
-TextButton1.TextWrapped = true
-TextButton1.Visible = true
-TextButton1.Active = true
-
-TextButton1.MouseButton1Click:Connect(function() 
-loadstring(game:HttpGet('https://pastebin.com/raw/YSL3xKYU'))()
-end)
-
--- no fall damage
-local TextButton1 = Instance.new("TextButton") 
-TextButton1.Parent = MainFrame
-TextButton1.Name = "no fall damage"
-TextButton1.BackgroundColor3 = Color3.fromRGB(255,0,0)
-TextButton1.BackgroundTransparency = 0
-TextButton1.BorderSizePixel = 1
-TextButton1.BorderColor3 = Color3.fromRGB(17,17,17)
-TextButton1.Position = UDim2.new(0.9,0,1)
-TextButton1.Size = UDim2.new(0.08,0,0.1)
-TextButton1.Font = Enum.Font.Legacy
-TextButton1.TextColor3 = Color3.fromRGB(242,243,243)
-TextButton1.Text = "No fall Damage"
-TextButton1.TextSize = 18
-TextButton1.TextScaled = true
-TextButton1.TextWrapped = true
-TextButton1.Visible = true
-TextButton1.Active = true
-
-TextButton1.MouseButton1Click:Connect(function() 
--- No Fall Damage by Pio (Discord: piomanly or ID: 311397526399877122) --
-local runsvc = game:GetService("RunService")
-local heartbeat = runsvc.Heartbeat
-local rstepped = runsvc.RenderStepped
-
-local lp = game.Players.LocalPlayer
-
-local novel = Vector3.zero
-
-local function nofalldamage(chr)
-    local root = chr:WaitForChild("HumanoidRootPart")
-    
-    if root then
+makeExtraBtn("no fall damage", 0.9, Color3.fromRGB(255, 0, 0), "No fall Damage", function()
+    local lp = Players.LocalPlayer
+    local function nofalldamage(chr)
+        local root = chr:WaitForChild("HumanoidRootPart")
         local con
-        con = heartbeat:Connect(function()
-            if not root.Parent then
-                con:Disconnect()
-            end
-            
+        con = RunService.Heartbeat:Connect(function()
+            if not root.Parent then con:Disconnect() return end
             local oldvel = root.AssemblyLinearVelocity
-            root.AssemblyLinearVelocity = novel
-            
-            rstepped:Wait()
+            root.AssemblyLinearVelocity = Vector3.zero
+            RunService.RenderStepped:Wait()
             root.AssemblyLinearVelocity = oldvel
         end)
     end
-end
-
-nofalldamage(lp.Character)
+    if lp.Character then nofalldamage(lp.Character) end
     lp.CharacterAdded:Connect(nofalldamage)
 end)
 
--- noclip
-local TextButton1 = Instance.new("TextButton") 
-TextButton1.Parent = MainFrame
-TextButton1.Name = "noclip"
-TextButton1.BackgroundColor3 = Color3.fromRGB(0,0,0)
-TextButton1.BackgroundTransparency = 0
-TextButton1.BorderSizePixel = 1
-TextButton1.BorderColor3 = Color3.fromRGB(17,17,17)
-TextButton1.Position = UDim2.new(0.8,0,1)
-TextButton1.Size = UDim2.new(0.08,0,0.1)
-TextButton1.Font = Enum.Font.Legacy
-TextButton1.TextColor3 = Color3.fromRGB(242,243,243)
-TextButton1.Text = "Noclip"
-TextButton1.TextSize = 18
-TextButton1.TextScaled = true
-TextButton1.TextWrapped = true
-TextButton1.Visible = true
-TextButton1.Active = true
-
-TextButton1.MouseButton1Click:Connect(function() 
-local Noclip = nil
-local Clip = nil
-
-function noclip()
-	Clip = false
-	local function Nocl()
-		if Clip == false and game.Players.LocalPlayer.Character ~= nil then
-			for _,v in pairs(game.Players.LocalPlayer.Character:GetDescendants()) do
-				if v:IsA('BasePart') and v.CanCollide and v.Name ~= floatName then
-					v.CanCollide = false
-				end
-			end
-		end
-		wait(0.21) -- basic optimization
-	end
-	Noclip = game:GetService('RunService').Stepped:Connect(Nocl)
-end
-
-function clip()
-	if Noclip then Noclip:Disconnect() end
-	Clip = true
-end
-
-noclip() -- to toggle noclip() and clip()
+makeExtraBtn("noclip", 0.8, Color3.fromRGB(0, 0, 0), "Noclip", function()
+    RunService.Stepped:Connect(function()
+        if LocalPlayer.Character then
+            for _, v in pairs(LocalPlayer.Character:GetDescendants()) do
+                if v:IsA("BasePart") then v.CanCollide = false end
+            end
+        end
+    end)
 end)
 
--- Inf jump
-
-local TextButton1 = Instance.new("TextButton") 
-TextButton1.Parent = MainFrame
-TextButton1.Name = "Inf jump"
-TextButton1.BackgroundColor3 = Color3.fromRGB(0,255,0)
-TextButton1.BackgroundTransparency = 0
-TextButton1.BorderSizePixel = 1
-TextButton1.BorderColor3 = Color3.fromRGB(17,17,17)
-TextButton1.Position = UDim2.new(0.7,0,1)
-TextButton1.Size = UDim2.new(0.08,0,0.1)
-TextButton1.Font = Enum.Font.Legacy
-TextButton1.TextColor3 = Color3.fromRGB(242,243,243)
-TextButton1.Text = "Inf jump"
-TextButton1.TextSize = 18
-TextButton1.TextScaled = true
-TextButton1.TextWrapped = true
-TextButton1.Visible = true
-TextButton1.Active = true
-
-TextButton1.MouseButton1Click:Connect(function() 
-local InfiniteJumpEnabled = true game:GetService("UserInputService").JumpRequest:connect(function() 	if InfiniteJumpEnabled then 		game:GetService"Players".LocalPlayer.Character:FindFirstChildOfClass'Humanoid':ChangeState("Jumping") 	end end)
+makeExtraBtn("Inf jump", 0.7, Color3.fromRGB(0, 255, 0), "Inf jump", function()
+    UserInputService.JumpRequest:Connect(function()
+        local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+        if hum then hum:ChangeState("Jumping") end
+    end)
 end)
 
--- Inf yield
-
-local TextButton1 = Instance.new("TextButton") 
-TextButton1.Parent = MainFrame
-TextButton1.Name = "Inf yield"
-TextButton1.BackgroundColor3 = Color3.fromRGB(0,255,255)
-TextButton1.BackgroundTransparency = 0
-TextButton1.BorderSizePixel = 1
-TextButton1.BorderColor3 = Color3.fromRGB(17,17,17)
-TextButton1.Position = UDim2.new(0.6,0,1)
-TextButton1.Size = UDim2.new(0.08,0,0.1)
-TextButton1.Font = Enum.Font.Legacy
-TextButton1.TextColor3 = Color3.fromRGB(242,243,243)
-TextButton1.Text = "Inf yield"
-TextButton1.TextSize = 18
-TextButton1.TextScaled = true
-TextButton1.TextWrapped = true
-TextButton1.Visible = true
-TextButton1.Active = true
-
-TextButton1.MouseButton1Click:Connect(function() 
-loadstring(game:HttpGet('https://raw.githubusercontent.com/EdgeIY/infiniteyield/master/source'))()
+makeExtraBtn("Inf yield", 0.6, Color3.fromRGB(0, 255, 255), "Inf yield", function()
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/EdgeIY/infiniteyield/master/source"))()
 end)
 
--- nameless admin
-
-local TextButton1 = Instance.new("TextButton") 
-TextButton1.Parent = MainFrame
-TextButton1.Name = "nameless admin"
-TextButton1.BackgroundColor3 = Color3.fromRGB(0,0,0)
-TextButton1.BackgroundTransparency = 0
-TextButton1.BorderSizePixel = 1
-TextButton1.BorderColor3 = Color3.fromRGB(17,17,17)
-TextButton1.Position = UDim2.new(0.5,0,1)
-TextButton1.Size = UDim2.new(0.08,0,0.1)
-TextButton1.Font = Enum.Font.Legacy
-TextButton1.TextColor3 = Color3.fromRGB(242,243,243)
-TextButton1.Text = "NAMELESS"
-TextButton1.TextSize = 18
-TextButton1.TextScaled = true
-TextButton1.TextWrapped = true
-TextButton1.Visible = true
-TextButton1.Active = true
-
-TextButton1.MouseButton1Click:Connect(function() 
-loadstring(game:HttpGet("https://scriptblox.com/raw/Universal-Script-Nameless-Admin-FE-11243"))()
+makeExtraBtn("nameless admin", 0.5, Color3.fromRGB(0, 0, 0), "NAMELESS", function()
+    loadstring(game:HttpGet("https://scriptblox.com/raw/Universal-Script-Nameless-Admin-FE-11243"))()
 end)
 
--- fps
-
-local TextButton1 = Instance.new("TextButton") 
-TextButton1.Parent = MainFrame
-TextButton1.Name = "FPS"
-TextButton1.BackgroundColor3 = Color3.fromRGB(0,0,0)
-TextButton1.BackgroundTransparency = 0
-TextButton1.BorderSizePixel = 1
-TextButton1.BorderColor3 = Color3.fromRGB(17,17,17)
-TextButton1.Position = UDim2.new(0.4,0,1)
-TextButton1.Size = UDim2.new(0.08,0,0.1)
-TextButton1.Font = Enum.Font.Legacy
-TextButton1.TextColor3 = Color3.fromRGB(242,243,243)
-TextButton1.Text = "FPS"
-TextButton1.TextSize = 18
-TextButton1.TextScaled = true
-TextButton1.TextWrapped = true
-TextButton1.Visible = true
-TextButton1.Active = true
-
-TextButton1.MouseButton1Click:Connect(function() 
-loadstring(game:HttpGet("https://pastebin.com/raw/ySHJdZpb",true))()
+makeExtraBtn("FPS", 0.4, Color3.fromRGB(0, 0, 0), "FPS", function()
+    loadstring(game:HttpGet("https://pastebin.com/raw/ySHJdZpb", true))()
 end)
--- Just that enjoy skidding this lol
